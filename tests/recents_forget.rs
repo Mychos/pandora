@@ -59,6 +59,17 @@ fn recent_row_forget_button_removes_without_opening(cx: &mut TestAppContext) {
     let beta_selector: &'static str =
         Box::leak(format!("recent-{}", beta.display()).into_boxed_str());
     let row = cx.debug_bounds(beta_selector).expect("recent row painted");
+    let list = cx
+        .debug_bounds("sources-list")
+        .expect("recents list painted");
+    assert!(
+        (row.right() - list.right()).as_f32().abs() < 1.0,
+        "a list that does not scroll leaves no gutter: {row:?} in {list:?}"
+    );
+    assert!(
+        cx.debug_bounds("sources-recents-scrollbar").is_none(),
+        "no scrollbar is painted when the list fits"
+    );
     press(
         cx,
         point(row.origin.x + row.size.width - px(23.0), row.center().y),
@@ -137,4 +148,31 @@ fn recent_row_forget_button_removes_without_opening(cx: &mut TestAppContext) {
             "the clicked twin was the one forgotten"
         );
     });
+
+    let filler: Vec<_> = (0..12)
+        .map(|i| pandora::auth::domain::Recent::at(dir.join(format!("filler-{i}.pandora"))))
+        .collect();
+    let filler_selector: &'static str =
+        Box::leak(format!("recent-{}", filler[0].path.display()).into_boxed_str());
+    app.update(cx, |app, cx| {
+        app.recents = filler;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    frame(cx);
+    let list = cx
+        .debug_bounds("sources-list")
+        .expect("scrolling recents list painted");
+    let row = cx
+        .debug_bounds(filler_selector)
+        .expect("scrolling recent row painted");
+    assert!(
+        cx.debug_bounds("sources-recents-scrollbar").is_some(),
+        "the scrollbar is painted when the list overflows"
+    );
+    assert!(
+        list.right() - row.right() >= px(10.0),
+        "a scrolling list keeps room for its bar: {row:?} in {list:?}"
+    );
 }
