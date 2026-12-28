@@ -12,7 +12,7 @@ copy it, back it up, put it on a stick.
 current — one encrypted blob, no git, nothing readable on GitHub's side. The file on
 your disk stays the source.
 
-Native desktop (egui/eframe), same code on Android.
+Linux, macOS, Windows and Android share one GPUI application under `src/`. Android runs it through GPUI Mobile.
 
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
@@ -224,7 +224,7 @@ set SSH_AUTH_SOCK=\\.\pipe\pandora-agent-<digest>
   field that asks for one. It reads the box open in the app and nothing else.
 - **Updates.** A newer release is offered as a strip; the click downloads it, checks
   the published SHA-256 and swaps the file. Nothing installs without that click.
-- **Fingerprint unlock** on Android, sealed in the platform keystore.
+- Android currently uses the master password. Fingerprint unlock still needs a GPUI integration.
 - **Settings:** one page per box, one for the app (English or Spanish, dark or
   light).
 
@@ -306,15 +306,14 @@ The long form is [`SECURITY.md`](SECURITY.md).
 
 ## Install
 
-**Desktop.** Stable Rust (edition 2021):
+**Desktop.** Use the Rust toolchain pinned in `rust-toolchain.toml`.
 
 ```sh
-cargo run --release
+cargo run --release --locked
 ```
 
-Linux needs the ALSA headers (`libasound2-dev`, `alsa-lib-devel`). macOS and Windows
-need only the toolchain. Wayland is used when the session offers it; `PANDORA_X11=1`
-forces X11, which is what drag-and-drop from the file manager needs. Desktop file and
+Linux uses X11 or XWayland. On Debian or Ubuntu install `libasound2-dev libxkbcommon-x11-dev libxcb1-dev libudev-dev pkg-config`. macOS and Windows
+need only the toolchain. Desktop file and
 icons under `assets/app/linux/`; `scripts/appimage.sh` and `scripts/package-macos.sh`
 package a release build.
 
@@ -395,7 +394,6 @@ to `/build/...` by `scripts/appimage.sh`.
 
 | Variable | Effect |
 | --- | --- |
-| `PANDORA_X11=1` | Force winit's X11 backend on Linux, which is what brings back drag-and-drop. |
 | `PANDORA_DATA_DIR` | Data directory for the native host. Used by the flatpak browser install; the app itself always uses the platform's own. |
 | `PANDORA_BRIDGE_SOCKET` | Override the bridge socket path (`$XDG_RUNTIME_DIR/pandora/bridge.sock` by default). |
 | `PANDORA_APP` | The app the native host starts when a browser asks and nothing is listening. Without it the host looks next to its own binary and then on `PATH`; the flatpak install sets it to a host-side path, because the sandbox has no filesystem in common with the app. |
@@ -405,11 +403,12 @@ to `/build/...` by `scripts/appimage.sh`.
 
 ```sh
 cargo run                         # the GUI; needs a display
-cargo test                        # full suite, ~25 s
+cargo test --locked               # desktop and native host
+cargo test --locked -p pandora-core  # vault and platform services
 cargo audit                       # advisories in the dependency tree
 cd fuzz && cargo fuzz run codec   # the parsers, on nightly (see fuzz/README)
-cargo test vault::store           # one module
-cargo test create_open_roundtrip  # one test
+cargo test -p pandora-core vault::store           # one module
+cargo test -p pandora-core create_open_roundtrip  # one test
 cargo fmt
 cargo clippy --all-targets
 ```
@@ -440,7 +439,7 @@ Releases — workflow, artifacts, the Android signing key, `act` — are in
   the folder mirror has no such ceiling. Local storage has none at all.
 - A keyfile box cannot be opened from the browser.
 - Wayland lets no app sit above the others, so the window's pin is refused there and
-  says so; `PANDORA_X11=1` is the way to get a window that stays on top.
+  says so.
 - No video preview, no server-side sync, no plugin API.
 - The format is not frozen: this version writes v5 and still opens v4, and a future
   version may add fields (they must be optional).
@@ -452,7 +451,7 @@ MIT. See [`LICENSE`](LICENSE).
 
 ## Credits
 
-- [egui / eframe](https://github.com/emilk/egui) — the immediate-mode UI.
+- [GPUI Mobile](https://github.com/longbridge/gpui-mobile) — the Android platform adapter.
 - [Argon2](https://github.com/RustCrypto/password-hashes) and
   [XChaCha20-Poly1305](https://github.com/RustCrypto/AEADs) — the crypto.
 - [rxing](https://github.com/rxing-core/rxing) (ZXing) — QR reading.

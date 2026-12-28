@@ -1,26 +1,23 @@
 # AGENTS.md
 
-Pandora — offline secrets vault stored in one portable encrypted file. Single Rust
-crate (no workspace): egui/eframe GUI — Glow on the desktop by default, with wgpu
-as the fallback, and glow on the phone, where it is 1.2 MB of APK smaller. Android
-is wired up (`android/`, see its README); iOS is not.
+Pandora uses one GPUI interface under `src/` across Linux, macOS,
+Windows and Android. The platform entries share `pandora::run` in `src/lib.rs`.
+Keep the vault and platform services in `src/core/` free of UI dependencies.
 
 A Linux build needs the ALSA headers the audio preview links against
 (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora).
 
 ## Commands
 
-The compiler is pinned in `rust-toolchain.toml` (1.99.0, with rustfmt and clippy):
+The compiler is pinned in `rust-toolchain.toml` (1.100.0, with rustfmt and clippy):
 two builds of the same commit have to be the same build, and the release job names
 the same version. Bump it on purpose, with the whole suite run.
 
 ```bash
-cargo run                        # GUI; needs a display (Glow by default)
-PANDORA_RENDERER=wgpu cargo run  # desktop wgpu fallback
-cargo run --no-default-features  # wgpu-only build, no Glow linked
-cargo test                       # full suite, ~25s
-cargo test vault::store          # single module / group
-cargo test create_open_roundtrip # single test by name
+cargo run                        # GPUI desktop, needs a display
+cargo test --locked              # GPUI and native host
+cargo test --locked -p pandora-core  # shared vault and services
+cargo test -p pandora-core vault::store
 cargo fmt
 cargo clippy
 
@@ -67,26 +64,11 @@ cargo fuzz run share -- -max_total_time=60
 
 # The box without a window: list, get, otp, generate, export. The master password comes
 # from a file, an askpass program or the environment — never from argv.
-cargo run --bin pandora-cli -- --box FILE list
-cargo run --bin pandora-cli -- --help
+cargo run -p pandora --bin pandora-cli -- --box FILE list
+cargo run -p pandora --bin pandora-cli -- --help
 
 # Browser extension lives next to the crate: ../extension (see its README)
 ../extension/install.sh          # builds the host + writes the native-messaging manifest
-```
-
-`features::shell::screen::probe_rows` is a debug probe that asserts nothing, so it
-is `#[ignore]`d and `cargo test` is green as it stands. Run it on purpose when the
-question is what a frame painted:
-
-```bash
-cargo test -- --ignored probe_rows --nocapture
-```
-
-There is also a headless resize benchmark that drives the real `App::run_ui`:
-
-```bash
-XDG_RUNTIME_DIR=/tmp/pandora-bench \
-  cargo run --release --example bench_resize -- 1000 120
 ```
 
 ## Releases
@@ -206,22 +188,15 @@ Android job wants the SDK/NDK. `-j linux` stops before `publish`, which needs a
 
 ## Architecture
 
-Feature-first: `src/features/<capability>/`, one directory per capability, each owning
-its own state and its own drawing, keeping its pieces to itself (`model.rs`, `logic.rs`,
-`ui.rs` or `ui/`). A new capability is a new feature, never a new layer: no `services/`,
-`controllers/`, `utils/` catch-alls.
+GPUI features live in `src/<capability>/` with `domain/`, `app/`
+and `views/`. The shell owns the window and navigation. Shared GPUI controls,
+assets and theme live under `src/shared/`. Use pandora-core for
+vault operations and platform services.
 
-**Ownership rule.** `App` is the composition root, not an API: it holds the loop
-(`run_ui`, `pump`/`pump_sync`), the navigation and the cross-cutting resources
-(`icons`, `prefs`, `generate`). A feature owns the behavior that only touches its own
-state. When behavior must reach another part, it takes what it needs as a parameter
-(`&mut Shell`, `&mut Boxes`) instead of a back-pointer to `App`; only what genuinely
-coordinates several features stays on `App`. Passing the dependency is what makes the
-signature show what the method actually touches.
-
-Dependencies point inward, never up: `vault/` is the platform-agnostic core (**no
-egui**, no knowledge of features) meant to be shared on mobile; `shared/` holds only
-what several features need and imports no feature. Neither reaches up into `features/`.
+Desktop starts in `src/main.rs`. Android starts in `android_main` and uses
+the vendored GPUI Mobile platform with NativeActivity. Both create the same
+`shell::views::App`. Put OS-specific file selection behind `shared::picker`.
+The Android JNI bridge lives in `src/core/shared/android.rs`.
 
 **The phone's autofill.** `shared/autofill/` is where the app leaves the copy of the
 open box that Android's `AutofillService` reads, since a fill request can start the
@@ -280,35 +255,16 @@ AAD), and `features/autotype` types a login into the focused window through `xdo
 offline and pure, and the one network lookup (breach ranges) is opt-in, in
 `features/health/hibp.rs`.
 
-**Platform split.** `lib.rs` is the crate: `main.rs` is only the desktop binary, and
-`android_main` starts the same app. `cfg(target_os = "android")` is the only switch, and
-it stays at the edge — `vault/` never learns what a platform is (Android hands it a
-directory through `store::set_data_dir`). Platform calls live behind `shared/android.rs`,
+**Platform split.** The desktop starts in `src/main.rs`. Android
+starts in `src/lib.rs` through `android_main`. Keep platform details outside
+`src/core/vault/`. Android hands it a directory through `store::set_data_dir`.
+Platform calls live behind `shared/android.rs`,
 the Rust end of one Java class:
 `android/app/src/main/java/dev/pandora/Pandora.java`. One JNI signature per method, so a
 rename on either side is a rename on both.
 
-What the phone does not carry, and what a change must not put back: egui's
-bundled fonts (read from `/system/fonts`, `theme::apply`) and rxing's `image`
-feature (which drags in `imageproc` and every format `image` knows). The
-renderer is wgpu on the desktop and glow on the phone: `glow` is 1.2 MB of APK
-smaller there, and the case that kept it out — the locked phone — was re-run on
-a device and paints. `App::ui`'s swapchain knob is wgpu-only and compiled out
-on Android; the numbers and the way back are in `android/README.md`.
-
-The desktop defaults to Glow: eframe is built with both renderers and
-`PANDORA_RENDERER=wgpu` falls back at runtime; `--no-default-features` builds
-wgpu-only without linking Glow. On the measured NVIDIA machine Glow was ~95 MiB
-RSS / 60 MiB PSS / 26 MiB VRAM warm against wgpu's ~171 / 92 / 215; the first
-(cold) run is heavier because it compiles shaders. `App` keeps a runtime `wgpu`
-flag: the swapchain-latency call is wgpu-only and must not run under Glow.
-
-On Linux the desktop runs native Wayland when the session offers it: the
-compositor owns the resize gesture there. winit 0.30 only emits `DroppedFile`
-from X11, so a session that needs drag-and-drop sets `PANDORA_X11=1` to pick
-the X11 backend instead (`src/main.rs`). The swapchain runs at one frame of
-latency normally; a resize briefly raises it to two (`App::ui`) so the edge
-keeps up without leaving the whole app a frame behind the pointer.
+Linux desktop uses GPUI Fast with X11 or XWayland. The renderer and
+component patches in `vendor/` are selected in the workspace manifest.
 
 ## GitHub mirror
 
@@ -398,8 +354,8 @@ the one on focus regain; `prefs.skip` remembers a version the user said "Later" 
 
 A Chrome/Firefox WebExtension that autofills logins lives next to the crate, in
 `../extension/` (own folder, not built by cargo). It never reads the vault and never
-runs the crypto: it speaks native messaging to `pandora-native-host` (`src/bin/`), whose
-whole behaviour is `src/host/`. The host opens the box through `vault/` and holds the
+runs the crypto: it speaks native messaging to `pandora-native-host` (`src/bin/`),
+implemented in `src/bridge/host.rs`. The host opens the box through `vault/` and holds the
 derived key; the extension is handed a site's entries, and one password only after the
 user picks one — a listing or a match can never carry one (`serve::Candidate` has no
 password field, by construction). `host/` is a driver like `app`: it composes `vault/`,
@@ -489,18 +445,9 @@ sideloads the unsigned xpi into the profile with that pref set.
 
 ## Fingerprint unlock
 
-The device's reader never reaches the vault: what a finger unlocks is the platform's
-keystore, and what the keystore holds is a box's **derived key** (see
-`features/auth/biometric/`). Consequences worth keeping:
-
-- The seal is per box path and is written down as ciphertext only, in `biometric.json`
-  next to the prefs. `Prefs::biometric` says whether to make one at all; it is made the
-  next time that box's password works.
-- An unlock through it runs no Argon2 — `store::open_keyed` takes the key straight to
-  the file. A rotated password means a new salt, so the old key decrypts nothing and the
-  password is asked for again; nothing has to be invalidated by hand.
-- It is as strong as the platform keystore and no stronger. Never let it stand in for
-  the master password anywhere else.
+The Android Java keystore helpers remain available, but the GPUI activity
+uses NativeActivity and has no FragmentActivity prompt. Use master-password
+unlock until the prompt has been ported and tested on a device.
 
 ## Vault format
 
@@ -630,72 +577,9 @@ thing that should come back out of a log or a panel.
 
 ## UI
 
-- Two schemes, one palette. `theme::palette()` is the only way to a colour: there are
-  no `const` colours left to reach for, because the scheme is chosen at runtime (`Prefs`
-  → `theme::set` → `theme::apply`, the same shape as `shared::i18n` and its language). A
-  new colour goes in `Palette` with a value for both, never in the drawing code: a
-  hardcoded one is a scheme that is broken in one of the two and a test that cannot see
-  it. `theme::ACCENT` is the exception — the brand green does not move, and a test keeps
-  it in step with `scripts/build-logo.sh`.
-- The light scheme is held to AA for `text` and `muted` on every surface, and the
-  selected fill is held to AA behind `text` (`both_schemes_keep_their_text_readable`).
-  `faint` is for hints and only has to stay lighter than `muted`.
-- The scheme and the language are the app's, not a box's: they are read before one
-  opens and outlive every one of them, so they live in `settings::ui::general` — the
-  bar's sliders, a dialog reachable with nothing unlocked. The gear on the box's strip
-  is the box's own page (`Tab::Settings`), and each is named for what it holds
-  ("General settings" against "Box settings").
-- No OS title bar: the shell paints the drag region, window buttons and resize edges.
-  Invisible interactive regions must use the `Sense::CLICK`/`Sense::DRAG` consts, not
-  `click()`/`drag()`, or they become dead tab stops.
-- The pin on the strip (`windowbar::pin`) keeps `prefs.on_top`, and `App::level` sends
-  the one `WindowLevel` command the frame disagrees with, so a window pinned last time
-  opens pinned. Wayland has no client-side always-on-top — winit's answer there is an
-  empty function — so the pin reads `WAYLAND_DISPLAY`, which `main.rs` drops under
-  `PANDORA_X11=1`, and a session that cannot pin answers the click with a status
-  instead of turning.
-- A hand-painted control owes `theme::focus` for its ring and `resp.widget_info` for
-  the screen reader's name.
-- egui honours `Visuals::interact_cursor` on its own `Button` and nowhere else, so
-  every other control asks for its own cursor — through `theme::check`, `theme::combo`,
-  `theme::slider` or the scroll wrappers, or with `on_hover_cursor` on a painted
-  response. The hand for a click, the open hand for a drag, the closed one held.
-- Keyboard-first behavior lives in `App::shortcuts` (`features/boxes/logic.rs`). Use
-  `consume_key`, never `key_pressed` (a modal eats its own Escape); gate bare keys on
-  `typing(ctx)`. Ctrl+Z undoes the last delete — the record is only gone for good when
-  the trash is emptied (`vault/model.rs`, shown in Settings). Ctrl+K opens the whole-box
-  search (`vault/search.rs`, the palette in `features/find/`): it matches names, users,
-  addresses, notes, folder names, a note's body and a code's name, and never a password,
-  a seed or a file's bytes. The palette is an overlay, not a `Screen`, and its field
-  takes the keyboard in its own frame (`Find::needs_focus`).
-- Below 620 px (`shared::ui::responsive::BREAKPOINT`) the layout collapses to one column.
-  Phone sizing goes through `responsive` (`target`, `row`, `glyph`, `grow`) — 44/42/18
-  below the breakpoint, 28/34/15 above — never a hardcoded number.
-- A form page is one column of `theme::COLUMN`, centred; settings and the generator
-  both hang it that way, and a window narrower than the card gives the column its own
-  width. No form page splits into piles: settings was tried in two and it read worse
-  than the scroll it saved. Inside a card the controls take the row:
-  `theme::slider` asks for the widest value the slider can show, because egui lays that
-  value box out *beside* the rail and a rail sized to the card would push it past the
-  frame; the lock select sets `combo_width` to the row and truncates its label, since
-  `ComboBox::width` is a floor and not a ceiling.
-- A page taller than the window scrolls, and only such a page wears a bar today: the
-  auth pages ask `theme::scroll_when_needed`, whose bar takes its strip and paints
-  itself only once there is something to scroll — the one exception to the stable
-  gutter `theme::scroll` keeps, because a bar down the side of a centred card promises
-  a scroll a form usually cannot keep. The three of them (`auth::welcome`,
-  `auth::unlock`, the sources picker) hang on `theme::pane` and on `auth::top` so the
-  wordmark starts at one height (`the_auth_screens_share_one_top_anchor`), and the
-  picker keeps its own bands, capped by `available_height`. A **dialog does not
-  scroll**: one taller than `chrome::body` is clipped, so its content stays under a
-  380x520 window or gets a band of its own.
-- New user-facing text goes through `shared::i18n` (`t`, `tf`); every catalog in
-  `Lang::ALL` must share a key set with the English one, which a test enforces.
-- A dialog asks for its width with `theme::width`; `chrome::GAP` is the room the card
-  keeps off the window's edge. It rides the content that is asked for, never the
-  modal's own area: that area is what the backdrop is painted through.
-- Layout tests run egui headless and assert on painted shapes; draw through
-  `shared::ui::shot`, never a hand-built `RawInput`.
+GPUI controls and palette live in `src/shared/`. Use the same feature views
+at compact widths and on Android. Exercise changes with `cargo test --test flows`
+and `cargo test --test accessibility`.
 
 ## Assets
 
