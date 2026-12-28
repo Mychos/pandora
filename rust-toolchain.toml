@@ -2,6 +2,6 @@
 # two builds of the same commit comparable, and what keeps a release from changing
 # under a stable bump. Bump it on purpose, with the whole suite run.
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
