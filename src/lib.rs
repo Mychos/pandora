@@ -1,53 +1,80 @@
-//! Pandora — offline secrets vault, one portable encrypted file. A library so the
-//! desktop binary and `android_main` run the same app.
+extern crate gpui_kit as gpui;
 
-pub mod app;
+pub mod auth;
+pub mod boxes;
 pub mod bridge;
-pub mod features;
-pub mod host;
+pub mod codes;
+pub mod drive;
+pub mod entries;
+pub mod find;
+pub mod generator;
+pub mod health;
+pub mod settings;
+pub mod share;
 pub mod shared;
-pub mod vault;
+pub mod shell;
+pub mod sync;
+pub mod update;
 
-/// Android's entry: the activity handle also gives access to files, clipboard and
-/// keystore, and is what `eframe` needs for its event loop.
-#[cfg(target_os = "android")]
-#[no_mangle]
-pub fn android_main(activity: android_activity::AndroidApp) {
-    // A phone has no console: logs and panics go to `adb logcat -s pandora`. Without
-    // `with_max_level`, `init_once` leaves `log` at `Off` and a panic leaves nothing.
-    // `Info`, not `Debug`: ~2500 debug lines, most of them `naga`, bury the rest.
-    android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("pandora"),
-    );
-    log_panics();
-    shared::android::init(&activity);
-    if let Some(dir) = activity.internal_data_path() {
-        vault::store::set_data_dir(dir);
-    }
-    let _hold = app::hold().unwrap_or_else(|e| {
-        log::error!("pandora: another instance is already running ({e})");
-        std::process::exit(1);
+use gpui::*;
+use shared::theme;
+use shell::views::App;
+
+pub fn run(application: Application) {
+    let application = application.with_assets(gpui_kit::assets::Assets);
+    application.run(|cx| {
+        theme::fonts(cx);
+        gpui_kit::init(cx);
+        #[cfg(target_os = "android")]
+        let options = WindowOptions {
+            titlebar: None,
+            window_decorations: None,
+            ..Default::default()
+        };
+        #[cfg(not(target_os = "android"))]
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1000.), px(700.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(380.), px(520.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Pandora".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            app_owns_titlebar_drag: true,
+            app_id: Some("pandora".into()),
+            icon: image::load_from_memory(include_bytes!("../assets/icon.png"))
+                .ok()
+                .map(|img| std::sync::Arc::new(img.to_rgba8())),
+            window_decorations: Some(WindowDecorations::Client),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| App::boot(window, cx)))
+            .detach_and_log_err(cx);
     });
-    let options = eframe::NativeOptions {
-        android_app: Some(activity),
-        ..Default::default()
-    };
-    let _ = eframe::run_native(
-        "Pandora",
-        options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-    );
 }
 
-/// A panic on a phone is otherwise a vanished process; the message and location are
-/// the whole diagnosis.
 #[cfg(target_os = "android")]
-fn log_panics() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        log::error!("panic: {info}");
-        previous(info);
-    }));
+#[unsafe(no_mangle)]
+fn android_main(activity: android_activity::AndroidApp) {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("pandora")
+            .with_max_level(log::LevelFilter::Info),
+    );
+    gpui_mobile::android::jni::install_panic_hook();
+    pandora_core::shared::android::init(&activity);
+    let Some(dir) = activity.internal_data_path() else {
+        return;
+    };
+    pandora_core::vault::store::set_data_dir(dir);
+    let _platform = gpui_mobile::android::jni::init_platform(&activity);
+    if let Some(shared) = gpui_mobile::android::jni::shared_platform() {
+        run(Application::with_platform(shared.into_rc()));
+    } else {
+        log::error!("GPUI platform unavailable");
+    }
 }

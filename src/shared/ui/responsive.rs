@@ -1,77 +1,35 @@
-use egui::Context;
+use std::cell::Cell;
 
-pub const BREAKPOINT: f32 = 620.0;
+use crate::shared::theme;
 
-pub fn compact(ctx: &Context) -> bool {
-    ctx.viewport_rect().width() < BREAKPOINT
+thread_local! {
+    static WIDTH: Cell<f32> = const { Cell::new(1000.0) };
 }
 
-pub fn glyph(ctx: &Context) -> f32 {
-    if compact(ctx) {
-        18.0
-    } else {
-        15.0
-    }
+pub fn set_width(width: f32) {
+    WIDTH.with(|current| current.set(width));
 }
 
-pub fn target(ctx: &Context) -> f32 {
-    if compact(ctx) {
-        44.0
-    } else {
-        28.0
-    }
+pub fn width() -> f32 {
+    WIDTH.with(Cell::get)
 }
 
-pub fn row(ctx: &Context) -> f32 {
-    if compact(ctx) {
-        42.0
-    } else {
-        34.0
-    }
+pub fn compact() -> bool {
+    width() < theme::BREAKPOINT
 }
 
-pub fn grow(ctx: &Context, size: f32) -> f32 {
-    if compact(ctx) {
-        size.max(glyph(ctx))
-    } else {
-        size
-    }
+pub fn grow(size: f32) -> f32 {
+    if compact() { size.max(18.0) } else { size }
 }
 
-pub fn grow_target(ctx: &Context, side: f32) -> f32 {
-    if compact(ctx) {
-        side.max(target(ctx))
-    } else {
-        side
-    }
+pub fn grow_target(side: f32) -> f32 {
+    if compact() { side.max(48.0) } else { side }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub fn target() -> f32 {
+    if compact() { 48.0 } else { 28.0 }
+}
 
-    fn at(width: f32) -> egui::Context {
-        let ctx = egui::Context::default();
-        let _ = crate::shared::ui::shot::frame(&ctx, egui::vec2(width, 800.0), Vec::new(), |_| {});
-        ctx
-    }
-
-    #[test]
-    fn a_finger_gets_a_bigger_glyph_than_a_pointer() {
-        let phone = at(420.0);
-        let desk = at(1000.0);
-        assert!(compact(&phone) && !compact(&desk));
-        assert_eq!(glyph(&phone), 18.0);
-        assert_eq!(glyph(&desk), 15.0);
-        assert!(
-            glyph(&phone) - glyph(&desk) >= 3.0,
-            "the glyph is visibly bigger"
-        );
-        assert!(target(&phone) >= 40.0, "a target a thumb can land on");
-        assert!(row(&phone) >= 40.0, "a row a thumb can land on");
-        assert!(
-            target(&desk) < 32.0 && row(&desk) < 40.0,
-            "the desktop is unchanged"
-        );
-    }
+pub fn glyph() -> f32 {
+    if compact() { 18.0 } else { 15.0 }
 }

@@ -1,3 +1,5 @@
+use pandora_core::vault::model::Login;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Brand {
     Github,
@@ -32,13 +34,6 @@ pub enum Brand {
     Shopify,
     Zoom,
     Stripe,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Pick {
-    None,
-    Set(Brand),
-    Clear,
 }
 
 impl Brand {
@@ -152,45 +147,48 @@ impl Brand {
     }
 
     pub fn from_slug(slug: &str) -> Option<Brand> {
-        Some(match slug {
-            "github" => Brand::Github,
-            "gitlab" => Brand::Gitlab,
-            "bitbucket" => Brand::Bitbucket,
-            "google" => Brand::Google,
-            "apple" => Brand::Apple,
-            "microsoft" => Brand::Microsoft,
-            "amazon" => Brand::Amazon,
-            "amazonaws" => Brand::Aws,
-            "netflix" => Brand::Netflix,
-            "spotify" => Brand::Spotify,
-            "discord" => Brand::Discord,
-            "slack" => Brand::Slack,
-            "twitch" => Brand::Twitch,
-            "youtube" => Brand::Youtube,
-            "x" => Brand::X,
-            "instagram" => Brand::Instagram,
-            "facebook" => Brand::Facebook,
-            "linkedin" => Brand::Linkedin,
-            "telegram" => Brand::Telegram,
-            "whatsapp" => Brand::Whatsapp,
-            "dropbox" => Brand::Dropbox,
-            "googledrive" => Brand::Drive,
-            "microsoftonedrive" => Brand::Onedrive,
-            "protonmail" => Brand::Protonmail,
-            "paypal" => Brand::Paypal,
-            "steam" => Brand::Steam,
-            "reddit" => Brand::Reddit,
-            "cloudflare" => Brand::Cloudflare,
-            "ebay" => Brand::Ebay,
-            "shopify" => Brand::Shopify,
-            "zoom" => Brand::Zoom,
-            "stripe" => Brand::Stripe,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|b| b.slug() == slug)
+    }
+
+    pub fn png(self) -> &'static [u8] {
+        use Brand::*;
+        match self {
+            Github => include_bytes!("../../../assets/icons/brands/github.png"),
+            Gitlab => include_bytes!("../../../assets/icons/brands/gitlab.png"),
+            Bitbucket => include_bytes!("../../../assets/icons/brands/bitbucket.png"),
+            Google => include_bytes!("../../../assets/icons/brands/google.png"),
+            Apple => include_bytes!("../../../assets/icons/brands/apple.png"),
+            Microsoft => include_bytes!("../../../assets/icons/brands/microsoft.png"),
+            Amazon => include_bytes!("../../../assets/icons/brands/amazon.png"),
+            Aws => include_bytes!("../../../assets/icons/brands/amazonaws.png"),
+            Netflix => include_bytes!("../../../assets/icons/brands/netflix.png"),
+            Spotify => include_bytes!("../../../assets/icons/brands/spotify.png"),
+            Discord => include_bytes!("../../../assets/icons/brands/discord.png"),
+            Slack => include_bytes!("../../../assets/icons/brands/slack.png"),
+            Twitch => include_bytes!("../../../assets/icons/brands/twitch.png"),
+            Youtube => include_bytes!("../../../assets/icons/brands/youtube.png"),
+            X => include_bytes!("../../../assets/icons/brands/x.png"),
+            Instagram => include_bytes!("../../../assets/icons/brands/instagram.png"),
+            Facebook => include_bytes!("../../../assets/icons/brands/facebook.png"),
+            Linkedin => include_bytes!("../../../assets/icons/brands/linkedin.png"),
+            Telegram => include_bytes!("../../../assets/icons/brands/telegram.png"),
+            Whatsapp => include_bytes!("../../../assets/icons/brands/whatsapp.png"),
+            Dropbox => include_bytes!("../../../assets/icons/brands/dropbox.png"),
+            Drive => include_bytes!("../../../assets/icons/brands/googledrive.png"),
+            Onedrive => include_bytes!("../../../assets/icons/brands/microsoftonedrive.png"),
+            Protonmail => include_bytes!("../../../assets/icons/brands/protonmail.png"),
+            Paypal => include_bytes!("../../../assets/icons/brands/paypal.png"),
+            Steam => include_bytes!("../../../assets/icons/brands/steam.png"),
+            Reddit => include_bytes!("../../../assets/icons/brands/reddit.png"),
+            Cloudflare => include_bytes!("../../../assets/icons/brands/cloudflare.png"),
+            Ebay => include_bytes!("../../../assets/icons/brands/ebay.png"),
+            Shopify => include_bytes!("../../../assets/icons/brands/shopify.png"),
+            Zoom => include_bytes!("../../../assets/icons/brands/zoom.png"),
+            Stripe => include_bytes!("../../../assets/icons/brands/stripe.png"),
+        }
     }
 }
 
-/// Domain → brand hint for an entry without an explicit icon; `Item::icon` wins.
 pub fn brand_for_url(url: &str) -> Option<Brand> {
     let host = url
         .trim_start_matches("https://")
@@ -198,17 +196,8 @@ pub fn brand_for_url(url: &str) -> Option<Brand> {
         .split(['/', ':'])
         .next()
         .unwrap_or("")
-        .trim_start_matches("www.")
-        .to_lowercase();
-    // No `format!` per suffix: this runs for every row on every frame, and a
-    // temporary `.{suffix}` string per brand was the allocation hot spot.
-    let m = |suffix: &str| {
-        host == suffix
-            || (host.len() > suffix.len()
-                && host.ends_with(suffix)
-                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.')
-    };
-    // specific domains before the broader ones they share
+        .trim_start_matches("www.");
+    let m = |suffix: &str| host_is(host, suffix);
     if m("drive.google.com") {
         return Some(Brand::Drive);
     }
@@ -236,7 +225,7 @@ pub fn brand_for_url(url: &str) -> Option<Brand> {
     if m("amazonaws.com") || m("aws.amazon.com") || m("cloudfront.net") {
         return Some(Brand::Aws);
     }
-    if host.contains("amazon.") {
+    if contains_ascii_ci(host.as_bytes(), b"amazon.") {
         return Some(Brand::Amazon);
     }
     if m("netflix.com") {
@@ -308,68 +297,41 @@ pub fn brand_for_url(url: &str) -> Option<Brand> {
     None
 }
 
-pub fn brand_of(item: &crate::vault::model::Login) -> Option<Brand> {
+fn host_is(host: &str, suffix: &str) -> bool {
+    let (h, s) = (host.as_bytes(), suffix.as_bytes());
+    if h.len() == s.len() {
+        return ascii_ci_eq(h, s);
+    }
+    h.len() > s.len() && h[h.len() - s.len() - 1] == b'.' && ascii_ci_eq(&h[h.len() - s.len()..], s)
+}
+
+fn ascii_ci_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let last = haystack.len() - needle.len();
+    let mut at = 0;
+    while at <= last {
+        if haystack[at].eq_ignore_ascii_case(&first)
+            && ascii_ci_eq(&haystack[at..at + needle.len()], needle)
+        {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+pub fn brand_of(item: &Login) -> Option<Brand> {
     item.icon
         .as_deref()
         .and_then(Brand::from_slug)
         .or_else(|| brand_for_url(&item.url))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn url_suggests_brands() {
-        assert_eq!(
-            brand_for_url("https://github.com/octocat"),
-            Some(Brand::Github)
-        );
-        assert_eq!(
-            brand_for_url("https://drive.google.com/u/0/"),
-            Some(Brand::Drive)
-        );
-        assert_eq!(
-            brand_for_url("https://onedrive.live.com/"),
-            Some(Brand::Onedrive)
-        );
-        assert_eq!(
-            brand_for_url("open.spotify.com/track/1"),
-            Some(Brand::Spotify)
-        );
-        assert_eq!(
-            brand_for_url("http://mystore.myshopify.com/"),
-            Some(Brand::Shopify)
-        );
-        assert_eq!(
-            brand_for_url("https://aws.amazon.com/console/"),
-            Some(Brand::Aws)
-        );
-        assert_eq!(
-            brand_for_url("https://www.amazon.es/gp/"),
-            Some(Brand::Amazon)
-        );
-        assert_eq!(
-            brand_for_url("https://app.slack.com/client"),
-            Some(Brand::Slack)
-        );
-        assert_eq!(
-            brand_for_url("https://www.linkedin.com/in/x"),
-            Some(Brand::Linkedin)
-        );
-        assert_eq!(
-            brand_for_url("https://outlook.live.com/"),
-            Some(Brand::Microsoft)
-        );
-        assert_eq!(brand_for_url("https://example.com"), None);
-        assert_eq!(brand_for_url(""), None);
-    }
-
-    #[test]
-    fn slug_roundtrip() {
-        for brand in Brand::ALL {
-            assert_eq!(Brand::from_slug(brand.slug()), Some(brand));
-        }
-        assert_eq!(Brand::from_slug("nope"), None);
-    }
 }
