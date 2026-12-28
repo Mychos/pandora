@@ -1,0 +1,10 @@
+pub(super) const DEFAULT_LOCK_AFTER: u64 = 15 * 60;
+pub(super) const LEGACY_LOCK_AFTER: u64 = 30;
+pub(super) const DEFAULT_CLIP_CLEAR: u64 = 30;
+pub const MAX_LOCK_AFTER: u64 = 30 * 60;
+pub const MAX_CLIP_CLEAR: u64 = 600;
+pub const MAX_RETRY_DELAY: u64 = 3600;
+pub const GITHUB: &str = "github";
+pub const FOLDER: &str = "folder";
+pub const MAX_ATTEMPTS: u32 = 50;
+pub const MIN_RETRY: u64 = 5;
