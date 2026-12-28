@@ -7,10 +7,10 @@
 //! Output is the answer and nothing else: no banner, no progress, no timestamps. The
 //! errors go to stderr with a non-zero exit, so `$(pandora-cli get …)` is safe.
 
-use pandora::features::generator::logic as generator;
-use pandora::shared::utils::csv;
-use pandora::vault::model::{now_secs, Login, Vault};
-use pandora::vault::{store, totp};
+use pandora_core::generator;
+use pandora_core::shared::utils::csv;
+use pandora_core::vault::model::{Login, Vault, now_secs};
+use pandora_core::vault::{store, totp};
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -175,9 +175,9 @@ fn open(
     keyfile: Option<&[u8]>,
 ) -> Result<(Vault, store::Credentials), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let key = pandora::shared::yubikey::Usb;
+    let key = pandora_core::shared::yubikey::Usb;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let factor = pandora::shared::yubikey::present().then_some(&key as &dyn store::Factor);
+    let factor = pandora_core::shared::yubikey::present().then_some(&key as &dyn store::Factor);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let factor: Option<&dyn store::Factor> = None;
     let (creds, vault) = store::open_with(path, password, keyfile, factor)?;
@@ -188,8 +188,8 @@ fn list(vault: &Vault) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     for it in vault.records() {
         let user = match it {
-            pandora::vault::model::Any::Login(login) => login.username.as_str(),
-            pandora::vault::model::Any::Passkey(passkey) => passkey.rp_id.as_str(),
+            pandora_core::vault::model::Any::Login(login) => login.username.as_str(),
+            pandora_core::vault::model::Any::Passkey(passkey) => passkey.rp_id.as_str(),
             _ => "",
         };
         writeln!(
@@ -253,7 +253,7 @@ fn get(vault: &Vault, name: &str, field: &str) -> Result<(), String> {
 
 fn otp(vault: &Vault, name: &str) -> Result<(), String> {
     let wanted = name.trim().to_lowercase();
-    let hits: Vec<&pandora::vault::model::Otp> = vault
+    let hits: Vec<&pandora_core::vault::model::Otp> = vault
         .otps
         .iter()
         .filter(|it| it.name.eq_ignore_ascii_case(&wanted) || it.id == name)
@@ -293,7 +293,7 @@ fn print(secret: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pandora::vault::model::Otp;
+    use pandora_core::vault::model::Otp;
 
     fn vault() -> Vault {
         let mut vault = Vault::new("Box");

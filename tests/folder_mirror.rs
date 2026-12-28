@@ -2,8 +2,8 @@
 //! missing file is not a failure. The transport is settled here, on a temp
 //! directory, before any of it reaches a phone.
 
-use pandora::features::sync::folder::local::Local;
-use pandora::features::sync::folder::{Folder, Guard, Write, NAME};
+use pandora_core::folder::local::Local;
+use pandora_core::folder::{Folder, Guard, NAME, Write};
 use std::fs;
 
 /// A write lands in place, and the next one is refused when the file moved since
