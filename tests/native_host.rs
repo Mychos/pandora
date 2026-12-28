@@ -2,10 +2,10 @@
 //! `_id` it echoes back, and the rule that a password only ever leaves through
 //! `reveal`.
 
-use pandora::vault::matching::Rule;
-use pandora::vault::model::{Entry, Login, Note, Otp};
-use pandora::vault::store;
-use serde_json::{json, Value};
+use pandora_core::vault::matching::Rule;
+use pandora_core::vault::model::{Entry, Login, Note, Otp};
+use pandora_core::vault::store;
+use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use zeroize::Zeroizing;
@@ -238,8 +238,8 @@ fn the_extension_sees_sites_and_reveals_one_password() {
 #[cfg(unix)]
 #[test]
 fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
-    use pandora::bridge::protocol;
-    use pandora::bridge::serve::{self, Peer};
+    use pandora_core::bridge::protocol;
+    use pandora_core::bridge::serve::{self, Peer};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
 
@@ -298,7 +298,7 @@ fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
         "path": boxed.to_string_lossy(), "password": "wrong"
     }));
     assert_eq!(reply["type"], "error");
-    assert_eq!(reply["message"], "unlock this box in the Pandora app");
+    assert_eq!(reply["message"], "Unlock this box in the Pandora app");
 
     let seen: Vec<_> = seen_rx.try_iter().collect();
     assert_eq!(seen.len(), 2, "unlock is ours and must never leave");
@@ -319,7 +319,7 @@ fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
 #[cfg(unix)]
 #[test]
 fn an_app_that_fails_is_reported_and_not_answered_in_its_place() {
-    use pandora::bridge::protocol;
+    use pandora_core::bridge::protocol;
     use std::os::unix::net::UnixListener;
 
     let dir = std::env::temp_dir().join(format!("pandora-bridge-bad-{}", uuid::Uuid::new_v4()));
@@ -352,12 +352,12 @@ fn an_app_that_fails_is_reported_and_not_answered_in_its_place() {
     assert_eq!(reply["type"], "error");
     assert_eq!(
         reply["message"],
-        "the app answered with something Pandora does not understand"
+        "The app answered with something Pandora does not understand"
     );
 
     let reply = host.call(json!({ "_id": 2, "type": "status" }));
     assert_eq!(reply["type"], "error");
-    assert_eq!(reply["message"], "the app did not answer");
+    assert_eq!(reply["message"], "The app did not answer");
 
     app.join().unwrap();
     drop(host);
@@ -395,7 +395,7 @@ fn opening_a_box_from_the_browser_is_off_until_the_user_says_so() {
         "path": boxed.to_string_lossy(), "password": "right"
     }));
     assert_eq!(reply["type"], "error");
-    assert_eq!(reply["message"], "unlock this box in the Pandora app");
+    assert_eq!(reply["message"], "Unlock this box in the Pandora app");
     drop(host);
 
     // The user says yes. Now the host opens it, the way it always used to.
