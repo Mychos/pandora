@@ -1,46 +1,26 @@
 package dev.pandora;
 
-import android.Manifest;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.ImageFormat;
-import android.hardware.camera2.CameraCaptureSession;
-import android.hardware.camera2.CameraCharacteristics;
-import android.hardware.camera2.CameraDevice;
-import android.hardware.camera2.CameraManager;
-import android.hardware.camera2.CaptureRequest;
-import android.media.Image;
-import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.PersistableBundle;
 import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.util.Log;
-import android.util.Size;
 
-import androidx.core.app.ActivityCompat;
 import androidx.core.content.FileProvider;
 
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
-import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.FragmentActivity;
@@ -51,12 +31,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyStore;
 import java.util.Arrays;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -68,12 +46,13 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * Everything the Rust side cannot do for itself: the keystore key a fingerprint
- * unlocks, the file picker, the clipboard, the browser, and the GitHub token.
+ * unlocks, the file picker, Storage Access Framework folder mirrors, and the
+ * GitHub token.
  *
- * <p>Static, strings in and strings out, so `src/shared/android.rs` reaches each
- * of these with one JNI signature. All the platform work happens here, and none
- * of it touches the vault: what comes back to Rust is a path, a base64 blob or a
- * copied string.
+ * <p>Static, strings in and strings out, so `src/core/shared/android.rs` reaches
+ * each of these with one JNI signature. All the platform work happens here, and
+ * none of it touches the vault: what comes back to Rust is a path, a base64 blob
+ * or a document tree answer.
  *
  * <p>The fingerprint itself never reaches the native side. A fingerprint is not
  * key material — the only thing it can do is let the keystore use a key, and that
@@ -103,17 +82,13 @@ public final class Pandora {
     private static final String CIPHER = "AES/GCM/NoPadding";
 
     private static final int REQUEST_PICK = 1;
-    private static final int REQUEST_CAMERA = 3;
     private static final int REQUEST_TREE = 4;
-    private static final int REQUEST_CREATE = 5;
 
     /** The mime every version file is created as: nothing here is for a viewer. */
     private static final String BLOB = "application/octet-stream";
 
     private static volatile Activity activity;
-    private static volatile boolean foreground;
     private static final AtomicBoolean SYSTEM_LOCK = new AtomicBoolean();
-    private static final AtomicBoolean RESUMED = new AtomicBoolean();
     private static final AtomicBoolean PAUSED = new AtomicBoolean();
     private static boolean screenReceiver;
     private static final BroadcastReceiver SCREEN = new BroadcastReceiver() {
@@ -131,41 +106,15 @@ public final class Pandora {
     /** Why the last answer is missing, when it was a fault and not the user backing out. */
     private static volatile String failure;
 
-    /** Set while a picker or the camera is up, so the answer knows where to land. */
+    /** Set while a picker is up, so the answer knows where to land. */
     private static volatile CountDownLatch picking;
 
     private static volatile String picked;
-
-    /**
-     * Where the last pick came from, as `uri\nstamp`: the document the copy was made
-     * from and when that document last said it changed. A copy with no origin can
-     * never be told apart from the newest version, which is how a phone goes on
-     * opening a box the desk replaced weeks ago.
-     */
-    private static volatile String pickedOrigin;
 
     /** The same latch for the folder picker: a tree, not a copied file. */
     private static volatile CountDownLatch choosing;
 
     private static volatile String chosen;
-
-    /** The same latch for the create-document picker. */
-    private static volatile CountDownLatch creating;
-    private static volatile String created;
-
-    /** The camera while a scan is up: device, session, reader and newest frame. */
-    private static volatile CameraDevice camera;
-    private static volatile CameraCaptureSession session;
-    private static volatile ImageReader reader;
-    private static volatile byte[] frames;
-    private static volatile int frameWidth;
-    private static volatile int frameHeight;
-    private static volatile int frameTurn;
-    private static volatile CountDownLatch opening;
-    private static volatile CountDownLatch asking;
-    private static volatile String cameraError;
-    private static volatile HandlerThread worker;
-    private static volatile Handler onWorker;
 
     static void attach(Activity current) {
         activity = current;
@@ -185,13 +134,10 @@ public final class Pandora {
                 screenReceiver = false;
             }
             activity = null;
-            foreground = false;
         }
     }
 
     static void resumed() {
-        foreground = true;
-        RESUMED.set(true);
         Activity current = activity;
         if (current != null) {
             KeyguardManager keyguard = (KeyguardManager) current.getSystemService(Context.KEYGUARD_SERVICE);
@@ -202,22 +148,11 @@ public final class Pandora {
     }
 
     static void paused() {
-        foreground = false;
         PAUSED.set(true);
-        // A camera nobody is looking at is a battery drain and, worse, a light on.
-        stopCamera();
-    }
-
-    static boolean foreground() {
-        return foreground;
     }
 
     static boolean takeSystemLock() {
         return SYSTEM_LOCK.getAndSet(false);
-    }
-
-    static boolean takeResumed() {
-        return RESUMED.getAndSet(false);
     }
 
     /** True once per pause: the first frame after it is where the box is written. */
@@ -327,271 +262,6 @@ public final class Pandora {
     }
 
     /**
-     * Open the back camera and keep its newest frame, for as long as a scan is
-     * up. Welcome to camera2, which is verbose because it is the framework: one
-     * device, one reader, one session, and the frames come out as NV21 because
-     * that is the one layout both sides can turn into pixels cheaply.
-     *
-     * <p>Blocks this thread while the permission is asked for and while the
-     * camera comes up — the callers are workers, as they are for the picker.
-     * Answers `WxH <degrees>` when it is up, or a sentence saying why not.
-     */
-    static String startCamera() {
-        Activity current = activity;
-        if (current == null) {
-            return "no window to open a camera in";
-        }
-        if (current.checkSelfPermission(Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            CountDownLatch asked = new CountDownLatch(1);
-            asking = asked;
-            current.runOnUiThread(() -> ActivityCompat.requestPermissions(
-                    current, new String[] {Manifest.permission.CAMERA}, REQUEST_CAMERA));
-            await(asked);
-            asking = null;
-            if (current.checkSelfPermission(Manifest.permission.CAMERA)
-                    != PackageManager.PERMISSION_GRANTED) {
-                return "the camera was not allowed";
-            }
-        }
-        stopCamera();
-        CameraManager manager = (CameraManager) current.getSystemService(Context.CAMERA_SERVICE);
-        try {
-            String found = null;
-            for (String each : manager.getCameraIdList()) {
-                Integer facing = manager.getCameraCharacteristics(each)
-                        .get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
-                    found = each;
-                    break;
-                }
-            }
-            if (found == null) {
-                return "this device has no back camera";
-            }
-            // Final because the callbacks below close over it.
-            final String chosen = found;
-            CameraCharacteristics traits = manager.getCameraCharacteristics(chosen);
-            Size size = frameToRead(traits);
-            frameWidth = size.getWidth();
-            frameHeight = size.getHeight();
-            Integer sensor = traits.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            // What the frame needs to stand up: the sensor is landscape on every
-            // phone, and the app is upright.
-            frameTurn = sensor == null ? 0 : sensor;
-            opening = new CountDownLatch(1);
-            cameraError = null;
-            frames = null;
-            // Not named `camera`: that is the device, and the callbacks below
-            // assign to it.
-            Handler thread = cameraThread();
-            try {
-                manager.openCamera(chosen, new CameraDevice.StateCallback() {
-                        @Override
-                        public void onOpened(CameraDevice device) {
-                            camera = device;
-                            watching(device);
-                        }
-
-                        @Override
-                        public void onDisconnected(CameraDevice device) {
-                            device.close();
-                        }
-
-                        @Override
-                        public void onError(CameraDevice device, int error) {
-                            cameraError = "the camera could not be opened: " + error;
-                            device.close();
-                            opening.countDown();
-                        }
-                }, thread);
-            } catch (Exception e) {
-                cameraError = "the camera could not be opened: " + e;
-                opening.countDown();
-            }
-            await(opening);
-            opening = null;
-            if (cameraError != null) {
-                String why = cameraError;
-                cameraError = null;
-                stopCamera();
-                return why;
-            }
-            return frameWidth + "x" + frameHeight + " " + frameTurn;
-        } catch (Exception e) {
-            stopCamera();
-            return "the camera could not be opened: " + e;
-        }
-    }
-
-    /**
-     * The thread the camera works on. camera2 wants a looper: opening, the
-     * session, and every frame come back there, so none of it lands on the
-     * thread that draws.
-     */
-    private static Handler cameraThread() {
-        Handler made = onWorker;
-        if (made == null) {
-            HandlerThread thread = new HandlerThread("pandora-camera");
-            thread.start();
-            made = new Handler(thread.getLooper());
-            worker = thread;
-            onWorker = made;
-        }
-        return made;
-    }
-
-    /** The newest frame as NV21, or null while none has arrived. */
-    static byte[] cameraFrame() {
-        return frames;
-    }
-
-    static void stopCamera() {
-        frames = null;
-        try {
-            if (session != null) {
-                session.close();
-            }
-        } catch (Exception ignored) {
-            // Closing twice, or after the camera went away, is not a fault.
-        }
-        session = null;
-        try {
-            if (camera != null) {
-                camera.close();
-            }
-        } catch (Exception ignored) {
-            // Same.
-        }
-        camera = null;
-        if (reader != null) {
-            reader.close();
-            reader = null;
-        }
-        if (worker != null) {
-            worker.quitSafely();
-            worker = null;
-            onWorker = null;
-        }
-    }
-
-    /** The permission prompt's answer, from the activity (UI thread). */
-    static void asked(int requestCode, int[] granted) {
-        CountDownLatch waiting = asking;
-        if (requestCode != REQUEST_CAMERA || waiting == null) {
-            return;
-        }
-        waiting.countDown();
-    }
-
-    /**
-     * The frame to read a QR out of: the biggest one within 1080p. Not the
-     * smallest: the sensor is many times that, and downscaling it in the HAL is
-     * what turns the screen's own pixel grid into noise across every module. Hand
-     * the reader the pixels and let the other side smooth them properly.
-     */
-    private static Size frameToRead(CameraCharacteristics traits) {
-        Size[] all = traits.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                .getOutputSizes(ImageFormat.YUV_420_888);
-        Size best = null;
-        for (Size size : all) {
-            long pixels = (long) size.getWidth() * size.getHeight();
-            if (pixels > 1920L * 1080L) {
-                continue;
-            }
-            if (best == null || pixels > (long) best.getWidth() * best.getHeight()) {
-                best = size;
-            }
-        }
-        return best != null ? best : all[0];
-    }
-
-    /** The reader and the session that keep the newest frame coming. */
-    private static void watching(CameraDevice device) {
-        try {
-            Handler thread = cameraThread();
-            reader = ImageReader.newInstance(frameWidth, frameHeight, ImageFormat.YUV_420_888, 2);
-            reader.setOnImageAvailableListener(from -> {
-                Image image = null;
-                try {
-                    image = from.acquireLatestImage();
-                    if (image != null) {
-                        frames = nv21(image);
-                    }
-                } catch (Exception e) {
-                    cameraError = "the camera failed: " + e;
-                } finally {
-                    if (image != null) {
-                        image.close();
-                    }
-                }
-            }, thread);
-            device.createCaptureSession(List.of(reader.getSurface()),
-                    new CameraCaptureSession.StateCallback() {
-                        @Override
-                        public void onConfigured(CameraCaptureSession configured) {
-                            session = configured;
-                            try {
-                                CaptureRequest.Builder request =
-                                        device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                                request.addTarget(reader.getSurface());
-                                configured.setRepeatingRequest(request.build(), null, thread);
-                            } catch (Exception e) {
-                                cameraError = "the camera failed: " + e;
-                            }
-                            opening.countDown();
-                        }
-
-                        @Override
-                        public void onConfigureFailed(CameraCaptureSession failed) {
-                            cameraError = "the camera could not be set up";
-                            opening.countDown();
-                        }
-                    }, thread);
-        } catch (Exception e) {
-            cameraError = "the camera failed: " + e;
-            opening.countDown();
-        }
-    }
-
-    /**
-     * The frame as NV21 — every luma, then the chroma interleaved — which is the
-     * layout the other side turns into pixels in one pass. The planes carry row
-     * strides, so it is not a copy.
-     */
-    private static byte[] nv21(Image image) {
-        int width = image.getWidth();
-        int height = image.getHeight();
-        byte[] out = new byte[width * height * 3 / 2];
-        Image.Plane[] planes = image.getPlanes();
-        Image.Plane luma = planes[0];
-        ByteBuffer ys = luma.getBuffer();
-        int yRow = luma.getRowStride();
-        int yStep = luma.getPixelStride();
-        for (int row = 0; row < height; row++) {
-            for (int col = 0; col < width; col++) {
-                out[row * width + col] = ys.get(row * yRow + col * yStep);
-            }
-        }
-        Image.Plane u = planes[1];
-        Image.Plane v = planes[2];
-        ByteBuffer us = u.getBuffer();
-        ByteBuffer vs = v.getBuffer();
-        int uRow = u.getRowStride();
-        int uStep = u.getPixelStride();
-        int vRow = v.getRowStride();
-        int vStep = v.getPixelStride();
-        int at = width * height;
-        for (int row = 0; row < height / 2; row++) {
-            for (int col = 0; col < width / 2; col++) {
-                out[at++] = vs.get(row * vRow + col * vStep);
-                out[at++] = us.get(row * uRow + col * uStep);
-            }
-        }
-        return out;
-    }
-
-    /**
      * Ask the picker for a file of `mime` — a box, or the picture a QR is in —
      * and copy it into the app's own directory: a `content://` URI is not a path
      * the vault could reopen tomorrow, so what the caller gets is that copy.
@@ -606,7 +276,6 @@ public final class Pandora {
         CountDownLatch done = new CountDownLatch(1);
         picking = done;
         picked = null;
-        pickedOrigin = null;
         failure = null;
         current.runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -661,38 +330,6 @@ public final class Pandora {
     }
 
     /**
-     * Ask the system to create (or pick) a document the vault will write to, and
-     * keep its uri. Returns the uri, or null when the user backed out.
-     */
-    static String documentCreate(String mime, String name) {
-        Activity current = activity;
-        if (current == null) {
-            return null;
-        }
-        CountDownLatch done = new CountDownLatch(1);
-        creating = done;
-        created = null;
-        failure = null;
-        current.runOnUiThread(() -> {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime)
-                    .putExtra(Intent.EXTRA_TITLE, name == null || name.isEmpty() ? "vault.pandora" : name);
-            current.startActivityForResult(intent, REQUEST_CREATE);
-        });
-        await(done);
-        creating = null;
-        String uri = created;
-        created = null;
-        if (uri == null && failure != null) {
-            String why = failure;
-            failure = null;
-            throw new IllegalStateException(why);
-        }
-        return uri;
-    }
-
-    /**
      * The names in a tree, one per line, or null when it cannot be listed. An
      * empty tree is an empty answer, which is not the same as a refusal.
      */
@@ -725,39 +362,6 @@ public final class Pandora {
         } catch (Exception e) {
             Log.w(TAG, "treeList: " + e);
             return null;
-        }
-    }
-
-    /** Read a single document by its content uri; null when it cannot be read. */
-    static byte[] documentRead(String uri) {
-        Activity current = activity;
-        if (current == null || uri == null) {
-            return null;
-        }
-        try {
-            return readAll(current, Uri.parse(uri));
-        } catch (Exception e) {
-            Log.w(TAG, "documentRead: " + e);
-            return null;
-        }
-    }
-
-    /** Write bytes to a single document by its content uri; null on success, else why. */
-    static String documentWrite(String uri, byte[] bytes) {
-        Activity current = activity;
-        if (current == null || uri == null) {
-            return "no activity";
-        }
-        try (OutputStream out = current.getContentResolver().openOutputStream(Uri.parse(uri), "wt")) {
-            if (out == null) {
-                return "the provider opened no stream";
-            }
-            out.write(bytes);
-            out.flush();
-            return null;
-        } catch (Exception e) {
-            Log.w(TAG, "documentWrite: " + e);
-            return e.toString();
         }
     }
 
@@ -933,10 +537,6 @@ public final class Pandora {
 
     /** The picker's answer, from the activity's `onActivityResult` (UI thread). */
     static void picked(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQUEST_CREATE) {
-            createPicked(resultCode, data);
-            return;
-        }
         if (requestCode == REQUEST_TREE) {
             treePicked(resultCode, data);
             return;
@@ -949,71 +549,11 @@ public final class Pandora {
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 Uri uri = data.getData();
                 picked = importTo(uri);
-                // The grant has to outlive the process: without it nothing can ask the
-                // document later whether it moved on.
-                currentPersist(uri);
-                pickedOrigin = originOf(uri);
             }
         } catch (Exception e) {
             failure = "the picked file could not be copied: " + e;
         }
         waiting.countDown();
-    }
-
-    /** Where the last pick came from and when it changed, once: the caller consumes it. */
-    static String pickedOrigin() {
-        String it = pickedOrigin;
-        pickedOrigin = null;
-        return it;
-    }
-
-    /** When a document says it last changed; null when the provider will not say. */
-    static String documentModified(String uri) {
-        Activity current = activity;
-        if (current == null || uri == null) {
-            return null;
-        }
-        long at = modified(current, Uri.parse(uri));
-        return at < 0 ? null : Long.toString(at);
-    }
-
-    /** A picked document's origin, as the field above spells it: `uri\nstamp`. */
-    private static String originOf(Uri uri) {
-        Activity current = activity;
-        if (current == null || uri == null) {
-            return null;
-        }
-        long at = modified(current, uri);
-        return at < 0 ? null : uri + "\n" + at;
-    }
-
-    private static void createPicked(int resultCode, Intent data) {
-        CountDownLatch waiting = creating;
-        if (waiting == null) {
-            return;
-        }
-        try {
-            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-                Uri uri = data.getData();
-                currentPersist(uri);
-                created = uri.toString();
-            }
-        } catch (Exception e) {
-            failure = "the document could not be created: " + e;
-        }
-        waiting.countDown();
-    }
-
-    private static void currentPersist(Uri uri) {
-        Activity current = activity;
-        if (current == null) {
-            return;
-        }
-        try {
-            current.getContentResolver().takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        } catch (Exception ignored) {
-        }
     }
 
     /** The folder picker's answer, and the grant that has to outlive the process. */
@@ -1037,74 +577,6 @@ public final class Pandora {
             failure = "the folder could not be kept: " + e;
         }
         waiting.countDown();
-    }
-
-    static void copy(String text) {
-        ClipboardManager clipboard = clipboard();
-        if (clipboard == null) {
-            return;
-        }
-        ClipData clip = ClipData.newPlainText("Pandora", text);
-        // Keeps a copied password out of the clipboard preview and off the history
-        // on 13+. Spelled out because the constant only exists from 33 on, and a
-        // secret must not need a version guard to stay secret.
-        PersistableBundle extras = new PersistableBundle();
-        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-        clip.getDescription().setExtras(extras);
-        clipboard.setPrimaryClip(clip);
-    }
-
-    static String paste() {
-        ClipboardManager clipboard = clipboard();
-        if (clipboard == null) {
-            return null;
-        }
-        ClipData clip = clipboard.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) {
-            return null;
-        }
-        CharSequence text = clip.getItemAt(0).coerceToText(activity);
-        return text == null ? null : text.toString();
-    }
-
-    static void clear() {
-        ClipboardManager clipboard = clipboard();
-        if (clipboard != null) {
-            clipboard.clearPrimaryClip();
-        }
-    }
-
-    /**
-     * Show a page in a custom tab: the browser the phone already has, so the
-     * sign-in finds whatever session is there and stays inside the app instead of
-     * handing the link to the GitHub app. Best effort — with no browser at all,
-     * the code and the address stay on screen, which is still enough to sign in
-     * by hand.
-     */
-    static void open(String url) {
-        Activity current = activity;
-        if (current == null) {
-            return;
-        }
-        Uri page = Uri.parse(url);
-        current.runOnUiThread(() -> {
-            try {
-                new CustomTabsIntent.Builder()
-                        // The tab draws no address bar, so the title is what says
-                        // whose page this is. A sign-in with no host in sight reads
-                        // like a form the app painted itself.
-                        .setShowTitle(true)
-                        .build()
-                        .launchUrl(current, page);
-            } catch (Exception e) {
-                // No custom-tab browser: a plain view is still a browser.
-                try {
-                    current.startActivity(new Intent(Intent.ACTION_VIEW, page));
-                } catch (Exception ignored) {
-                    // And with nothing to take it either, the page stays on screen.
-                }
-            }
-        });
     }
 
     /**
@@ -1252,7 +724,7 @@ public final class Pandora {
     private static byte[] authenticate(final Cipher cipher, final byte[] input,
             final String title, final String subtitle) {
         final Activity current = activity;
-        // GameActivity is an AppCompatActivity, which is the FragmentActivity the
+        // NativeActivity cannot host the FragmentActivity dialog that the
         // androidx prompt asks for.
         if (!(current instanceof FragmentActivity)) {
             return null;
@@ -1494,12 +966,6 @@ public final class Pandora {
         return cleaned;
     }
 
-    private static ClipboardManager clipboard() {
-        Activity current = activity;
-        return current == null
-                ? null
-                : (ClipboardManager) current.getSystemService(Context.CLIPBOARD_SERVICE);
-    }
 
     private static void await(CountDownLatch latch) {
         try {

@@ -1,7 +1,6 @@
 package dev.pandora;
 
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
@@ -10,31 +9,12 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
-import com.google.androidgamesdk.GameActivity;
+import dev.gpui.mobile.GpuiInputActivity;
 
-/**
- * The one activity. It loads the Rust library, draws edge to edge behind the
- * system bars, and hands the file picker's answer back to {@link Pandora} —
- * which is the surface the native side talks to.
- *
- * <p>GameActivity rather than a plain Activity because it is the class
- * `android-activity` and `eframe` expect, and it brings an input method
- * connection, which the master-password field needs.
- */
-public class MainActivity extends GameActivity {
-
-    static {
-        // The `.so` `cargo ndk` drops into jniLibs, and what
-        // `android.app.lib_name` names in the manifest.
-        System.loadLibrary("pandora");
-    }
-
+/** GPUI owns the surface and IME. Pandora handles protected storage and document access. */
+public class MainActivity extends GpuiInputActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Before `super`, which is where the native side starts: GameActivity
-        // spawns the thread `android_main` builds the app on inside that call, and
-        // the app reads a remembered session from the platform as it boots. The
-        // handle has to be in place before that thread exists.
         Pandora.attach(this);
         // The vault's contents must never leave the screen: no screenshots, and
         // no thumbnail in the recents/task manager either.
@@ -72,12 +52,6 @@ public class MainActivity extends GameActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         Pandora.picked(requestCode, resultCode, data);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] granted) {
-        super.onRequestPermissionsResult(requestCode, permissions, granted);
-        Pandora.asked(requestCode, granted);
     }
 
     /**

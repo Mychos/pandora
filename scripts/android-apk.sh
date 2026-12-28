@@ -43,7 +43,7 @@ env "CC_$target=$target$api-clang" \
     "AR_$target=llvm-ar" \
     "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$target$api-clang" \
     "PATH=$toolchain/bin:$PATH" \
-    cargo build --target "$target" --release --locked
+    cargo build -p pandora --lib --target "$target" --release --locked
 mkdir -p android/app/src/main/jniLibs/arm64-v8a
 cp "target/$target/release/libpandora.so" android/app/src/main/jniLibs/arm64-v8a/
 
