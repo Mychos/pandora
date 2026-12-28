@@ -8,11 +8,11 @@ plugins {
 //
 // shortcut: two digits per part, so 0.99.99 is the ceiling — widen the strides
 // when a third digit is ever needed.
-def appVersion = "0.0.0"
+def appVersion = "0.1.0"
 def digits = appVersion.tokenize('.').collect { it.toInteger() }
 assert digits.size() == 3, "the app version must be MAJOR.MINOR.PATCH: $appVersion"
 def appCode = digits[0] * 10000 + digits[1] * 100 + digits[2]
-// Android refuses a versionCode of 0, so 0.0.0 — the first release — ships as 1.
+// Android refuses a versionCode of 0, so 0.1.0 ships as 100.
 // The name is what a user reads; this number only has to be larger than the last.
 if (appCode == 0) {
     appCode = 1
