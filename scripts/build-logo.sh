@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate every app-mark asset from assets/isotipo.svg:
-#   assets/logo.png, assets/icon.png   — UI mark and the eframe window icon
-#   assets/app/**                      — the OS packaging icons: Windows .ico,
-#                                        macOS .icns, Linux hicolor, Android
-#                                        mipmaps and the iOS appiconset.
+#   assets/logo.png, assets/icon.png   — UI mark and the window icon
+#   assets/app/**                      — the OS packaging icons: macOS .icns,
+#                                        Linux hicolor and Android mipmaps.
 # The source is unpainted monochrome: paths default to black, so we resolve the
 # art to white for the UI to tint and bake the accent tile for everything the
 # OS reads (a window manager cannot tint).
@@ -13,7 +12,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# KEEP IN SYNC — theme::ACCENT in src/ui/theme.rs.
+# KEEP IN SYNC — theme::ACCENT in src/shared/theme/metrics.rs.
 accent='#00a650'
 
 # Paint every path white: the root fill covers unpainted paths, the explicit
@@ -71,7 +70,6 @@ tile() { # $1 = destination svg, $2 = mark box size, $3 = corner radius, $4 = nu
 }
 
 tile "$tmp/tile.svg" 40 11 "$NUDGE"
-tile "$tmp/square.svg" 40 0 "$NUDGE"
 
 # Android paints one shape of its own over whatever it is handed, and that shape
 # is a circle. At the tile's size the wing tips reach the canvas corners, land
@@ -87,7 +85,7 @@ read -r fbox fx fy <<<"$(awk -v b="$android" -v n="$NUDGE" \
   'BEGIN{ s = 1.5 * b; printf "%.1f %.1f %.1f", s, (108 - s) / 2, (108 - s) / 2 + 1.5 * n }')"
 tile "$tmp/android.svg" "$android" 11 "$NUDGE"
 
-# The window icon keeps the size src/ui/theme.rs and the UI expect.
+# The window icon keeps the size the GPUI window expects.
 rsvg-convert -w 256 -h 256 "$tmp/tile.svg" -o assets/icon.png
 
 # Android masks the launcher icon itself, so its tile is a circle. Clipping the
@@ -112,10 +110,6 @@ sizes='16 20 24 29 32 40 48 58 60 64 72 76 80 87 96 120 128 144 152 167 180 192 
 for s in $sizes; do
   rsvg-convert -w "$s" -h "$s" "$tmp/tile.svg" -o "$tmp/tile-$s.png"
 done
-# iOS applies its own corner mask, so its rasters stay full bleed.
-for s in 20 29 40 58 60 76 80 87 120 152 167 180 1024; do
-  rsvg-convert -w "$s" -h "$s" "$tmp/square.svg" -o "$tmp/square-$s.png"
-done
 for s in 48 72 96 144 192; do
   rsvg-convert -w "$s" -h "$s" "$tmp/round.svg" -o "$tmp/round-$s.png"
   rsvg-convert -w "$s" -h "$s" "$tmp/android.svg" -o "$tmp/android-$s.png"
@@ -123,13 +117,7 @@ done
 
 app=assets/app
 rm -rf "$app"
-mkdir -p "$app/windows" "$app/macos" "$app/linux" "$app/android" "$app/ios"
-
-# Windows: one multi-size .ico; the shell picks the frame that fits.
-magick \
-  "$tmp/tile-16.png" "$tmp/tile-24.png" "$tmp/tile-32.png" "$tmp/tile-48.png" \
-  "$tmp/tile-64.png" "$tmp/tile-128.png" "$tmp/tile-256.png" \
-  "$app/windows/pandora.ico"
+mkdir -p "$app/macos" "$app/linux" "$app/android"
 
 # macOS: a .icns is a header plus typed chunks. This ImageMagick build cannot
 # write one, and the container is small enough to emit directly: every chunk
@@ -157,7 +145,7 @@ total=$((8 + $(stat -c%s "$tmp/pandora.body")))
 # Linux: the freedesktop hicolor tree, dropped in as-is under /usr/share/icons,
 # plus the desktop entry that names the icon. On Wayland the icon is not on the
 # window at all: the shell reads it from the `.desktop` whose file name matches
-# the window's app id (`with_app_id("pandora")` in src/main.rs).
+# the window's app id (`app_id: Some("pandora")` in src/lib.rs).
 for s in 16 24 32 48 64 128 256 512; do
   dir="$app/linux/hicolor/${s}x${s}/apps"
   mkdir -p "$dir"
@@ -198,44 +186,6 @@ cat > "$app/android/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
 </adaptive-icon>
 XML
 
-# iOS: an asset catalog. Xcode names nothing, it only follows Contents.json, so
-# the entries and the PNGs are generated from the same table. Every pixel size in
-# it is one of the tiles rendered above.
-ios="$app/ios/AppIcon.appiconset"
-mkdir -p "$ios"
-printf '{\n  "images" : [\n' > "$ios/Contents.json"
-sep=''
-while read -r idiom size scale; do
-  [ -n "$idiom" ] || continue
-  px=$(awk -v s="${size%%x*}" -v k="${scale%x}" 'BEGIN{printf "%d", s*k}')
-  name="icon-${size}@${scale}.png"
-  cp "$tmp/square-$px.png" "$ios/$name"
-  printf '%s    {"filename":"%s","idiom":"%s","scale":"%s","size":"%s"}' \
-    "$sep" "$name" "$idiom" "$scale" "$size" >> "$ios/Contents.json"
-  sep=$',\n'
-done <<'EOF'
-iphone 20x20 2x
-iphone 20x20 3x
-iphone 29x29 2x
-iphone 29x29 3x
-iphone 40x40 2x
-iphone 40x40 3x
-iphone 60x60 2x
-iphone 60x60 3x
-ipad 20x20 1x
-ipad 20x20 2x
-ipad 29x29 1x
-ipad 29x29 2x
-ipad 40x40 1x
-ipad 40x40 2x
-ipad 76x76 1x
-ipad 76x76 2x
-ipad 83.5x83.5 2x
-ios-marketing 1024x1024 1x
-EOF
-printf '\n  ],\n  "info" : {\n    "author" : "xcode",\n    "version" : 1\n  }\n}\n' \
-  >> "$ios/Contents.json"
-
 # A wrong frame size or a broken .icns header is not an error to the rasterizer:
 # the OS just shows a blank or oversized icon. Check what it would see.
 fail=0
@@ -251,17 +201,11 @@ check 256x256 assets/icon.png
 check 512x512 "$app/linux/hicolor/512x512/apps/pandora.png"
 check 48x48 "$app/android/mipmap-mdpi/ic_launcher.png"
 check 432x432 "$app/android/mipmap-xxxhdpi/ic_launcher_background.png"
-check 1024x1024 "$app/ios/AppIcon.appiconset/icon-1024x1024@1x.png"
-# The rounded tile must actually be transparent at the corner, and the iOS asset
-# must not be: iOS rounds a corner that is already rounded into a clipped, matte
-# square, which is worse than shipping it square.
+# The rounded tile must actually be transparent at the corner.
 corner() { magick "$1" -format '%[pixel:p{0,0}]' info: 2>/dev/null; }
 case "$(corner "$app/linux/hicolor/256x256/apps/pandora.png")" in
   *",0)") ;;
   *) echo "icon check failed: desktop tile corner is opaque" >&2; fail=1 ;;
-esac
-case "$(corner "$app/ios/AppIcon.appiconset/icon-1024x1024@1x.png")" in
-  *",0)") echo "icon check failed: iOS icon must stay full bleed" >&2; fail=1 ;;
 esac
 # Optical centring: the mark's ink must sit a touch below the geometric middle
 # (its mass is heavy at the top) without ever reaching the bottom edge. Measured
@@ -299,10 +243,6 @@ fits() { # $1 = png, $2 = the mask's radius, % of the half-side
 }
 fits "$app/android/mipmap-xxhdpi/ic_launcher_round.png" 92
 fits "$app/android/mipmap-xxxhdpi/ic_launcher_foreground.png" 61
-ico_frames=$(magick identify -format '%wx%h\n' "$app/windows/pandora.ico" 2>/dev/null)
-[ "$(printf '%s\n' "$ico_frames" | tail -n1)" = 256x256 ] &&
-  [ "$(printf '%s\n' "$ico_frames" | wc -l)" -eq 7 ] ||
-  { echo "icon check failed: .ico frames are $(printf '%s' "$ico_frames" | tr '\n' ' ')" >&2; fail=1; }
 [ "$(head -c4 "$app/macos/pandora.icns")" = icns ] ||
   { echo "icon check failed: .icns magic" >&2; fail=1; }
 [ "$(stat -c%s "$app/macos/pandora.icns")" -eq "$total" ] ||

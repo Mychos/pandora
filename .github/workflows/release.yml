@@ -11,7 +11,7 @@
 # .zip, Android an arm64 release APK signed with the release key, which a tag
 # without is refused for (see `android/app/build.gradle` and the keystore step).
 # A tag is also refused for a repository the updater does not ask
-# (`src/features/update/model.rs`, `REPO`): an app finds its releases in exactly
+# (`src/core/features/update/model.rs`, `REPO`): an app finds its releases in exactly
 # one place, and one published anywhere else is a download nobody looks for.
 name: release
 
@@ -91,7 +91,7 @@ jobs:
           # The updater asks GitHub for one repository, and it is the constant below.
           # A tag published anywhere else is a download no build will ever find, so the
           # run stops here instead of after every platform has built.
-          updater=$(sed -n 's/^pub const REPO: &str = "\(.*\)";/\1/p' src/features/update/model.rs | head -1)
+          updater=$(sed -n 's/^pub const REPO: &str = "\(.*\)";/\1/p' src/core/features/update/model.rs | head -1)
           test -n "$updater"
           if [ -n "$REQUESTED_TAG" ] && [ "$GITHUB_REPOSITORY" != "$updater" ]; then
             echo "::error::releasing $REQUESTED_TAG from $GITHUB_REPOSITORY publishes where no build looks: the updater asks $updater" >&2
@@ -151,12 +151,12 @@ jobs:
           sudo apt-get install -y \
             libasound2-dev \
             pkg-config \
-            libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb1-dev libudev-dev \
             desktop-file-utils
 
       # The same pinned compiler `rust-toolchain.toml` names: a release built by a
       # different rustc is a different binary, and this one is compared byte for byte.
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
 
       - name: pin build timestamp
@@ -202,11 +202,11 @@ jobs:
           test -f "$work/squashfs-root/usr/share/applications/pandora.desktop"
           desktop-file-validate "$work/squashfs-root/pandora.desktop"
 
-          # The one dynamic library outside glibc has to come from the bundle,
-          # not from whatever the runner happens to have installed.
-          LD_LIBRARY_PATH="$work/squashfs-root/usr/lib" \
-            ldd "$work/squashfs-root/usr/bin/pandora" \
-            | grep -F "$work/squashfs-root/usr/lib/libasound.so.2"
+          # Check that the AppImage loads its bundled audio and keyboard libraries.
+          libs=$(LD_LIBRARY_PATH="$work/squashfs-root/usr/lib" ldd "$work/squashfs-root/usr/bin/pandora")
+          for soname in libasound.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            grep -F "$work/squashfs-root/usr/lib/$soname" <<< "$libs"
+          done
 
           (cd target/appimage && sha256sum "$(basename "$image")" > SHA256SUMS)
           cat target/appimage/SHA256SUMS
@@ -248,7 +248,7 @@ jobs:
           persist-credentials: false
       # The same pinned compiler `rust-toolchain.toml` names: a release built by a
       # different rustc is a different binary, and this one is compared byte for byte.
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
 
       - name: package
@@ -265,7 +265,7 @@ jobs:
             Write-Host "::warning::PANDORA_GITHUB_CLIENT_ID is not set; this build refuses GitHub sign-in"
           }
 
-          cargo build --release --locked
+          cargo build -p pandora --bin pandora --release --locked
 
           $name = "Pandora-$env:VERSION-windows-x86_64"
           $dir = "dist/$name"
@@ -302,7 +302,7 @@ jobs:
           persist-credentials: false
       # The same pinned compiler `rust-toolchain.toml` names: a release built by a
       # different rustc is a different binary, and this one is compared byte for byte.
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -353,7 +353,7 @@ jobs:
           persist-credentials: false
       # The same pinned compiler `rust-toolchain.toml` names: a release built by a
       # different rustc is a different binary, and this one is compared byte for byte.
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2

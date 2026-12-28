@@ -1,8 +1,8 @@
 # The crate is the only thing this repository holds; the browser extension lives
 # beside it and carries its own release steps.
 #
-# Three runners on purpose. Linux is where the suite and the lints run. Windows
-# is the only place the named pipe in `src/shared/socket.rs` and the SSH agent that
+# Linux is where the suite and the lints run. Windows
+# is the only place the named pipe in `src/core/shared/socket.rs` and the SSH agent that
 # answers over it are ever executed — the crate cannot be cross-compiled here (the C
 # dependencies want a mingw toolchain), so without this job the Windows half rots.
 # macOS only typechecks: the suite stays on Linux, but its target-specific windowing
@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   # `rust-toolchain.toml` pins the compiler every build uses; the actions below name
   # the same one so a job never installs two of them.
-  TOOLCHAIN: "1.99.0"
+  TOOLCHAIN: "1.100.0"
   # The fuzzers build the whole crate under AddressSanitizer, and rustc compiling
   # `ttf-parser` with those flags segfaults when several of them run at once. Two jobs
   # is slow and reliable; the default is fast and not.
@@ -42,20 +42,22 @@ jobs:
       # place that repeats the version.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: "1.99.0"
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       # The audio preview links against ALSA, and the windowing backends look
       # their libraries up through pkg-config.
       - name: system libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-dev libxcb1-dev libudev-dev
       - name: format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: lints
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       # `probe_rows` is a debug probe and is `#[ignore]`d, so this is the whole
       # suite and nothing has to be skipped.
       - name: tests
-        run: cargo test
+        run: cargo test --locked
+      - name: shared core tests
+        run: cargo test --locked -p pandora-core
 
   windows:
     runs-on: windows-latest
@@ -68,15 +70,15 @@ jobs:
         run: rustup toolchain install --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: typecheck every target
-        run: cargo check --all-targets
+        run: cargo check --locked --all-targets
       # The pipe tests only: `check --all-targets` above already catches what rots on
       # this platform, and the suite itself runs on Linux, where it costs less. The
       # channel and the agent that speaks over it are the two things only a Windows
       # runner ever executes.
       - name: the channel over a named pipe
-        run: cargo test --lib shared::socket
+        run: cargo test --locked -p pandora-core --lib shared::socket
       - name: the SSH agent over a named pipe
-        run: cargo test --lib agent
+        run: cargo test --locked -p pandora-core --lib agent
 
   # macOS only compiles here: the suite and the lints run on Linux, but this
   # is where the target-specific windowing and idle branches are seen by rustc.
@@ -86,7 +88,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: "1.99.0"
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: typecheck every target
-        run: cargo check --all-targets
+        run: cargo check --locked --all-targets
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Build GPUI Mobile and package a debug APK
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+          export PATH="$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          env "CC_aarch64-linux-android=aarch64-linux-android29-clang" \
+              "CXX_aarch64-linux-android=aarch64-linux-android29-clang++" \
+              "AR_aarch64-linux-android=llvm-ar" \
+              CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android29-clang \
+              cargo build --locked --lib --target aarch64-linux-android
+          install -D target/aarch64-linux-android/debug/libpandora.so android/app/src/main/jniLibs/arm64-v8a/libpandora.so
+          ./android/gradlew -p android :app:assembleDebug

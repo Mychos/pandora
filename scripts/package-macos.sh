@@ -31,8 +31,8 @@ export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0}
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dist"
 
-cargo build --release --locked --target aarch64-apple-darwin
-cargo build --release --locked --target x86_64-apple-darwin
+cargo build -p pandora --bin pandora --release --locked --target aarch64-apple-darwin
+cargo build -p pandora --bin pandora --release --locked --target x86_64-apple-darwin
 
 lipo -create \
   target/aarch64-apple-darwin/release/pandora \
