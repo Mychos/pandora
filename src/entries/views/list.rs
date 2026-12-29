@@ -1,4 +1,3 @@
-use gpui::AnimationExt as _;
 use gpui::AppContext as _;
 use gpui::InteractiveElement as _;
 use gpui::StatefulInteractiveElement as _;
@@ -204,11 +203,7 @@ pub(super) fn rows<'a>(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_login(&user_id_click, window, cx)
                 }))
-                .child(div().relative().child(glyph).with_spring(
-                    "brand-lift",
-                    ui::motion::selection(selected),
-                    |icon, amount| icon.top(px(1.0 - amount * 2.0)).left(px(amount * 3.0)),
-                ))
+                .child(glyph)
                 .child(
                     div()
                         .flex()
