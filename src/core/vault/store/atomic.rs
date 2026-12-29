@@ -48,6 +48,39 @@ pub fn stash(path: &Path) {
     let _ = copy_private(path, &backup);
 }
 
+/// Snapshot the version a full rewrite is about to displace. A hard link is free
+/// when the filesystem supports it and the box is already private; otherwise copy.
+pub(super) fn snapshot(path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let backup = stash_path(path);
+    if let Some(dir) = backup.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::remove_file(&backup);
+    if link_private(path, &backup).is_err() {
+        let _ = copy_private(path, &backup);
+    }
+}
+
+#[cfg(unix)]
+fn link_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if fs::metadata(from)?.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "box is not private",
+        ));
+    }
+    fs::hard_link(from, to)
+}
+
+#[cfg(not(unix))]
+fn link_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)
+}
+
 /// `fs::copy` would inherit the box's mode, so a file left at 0644 would leave a
 /// world-readable copy of the same secret; 0600 from creation, plus the fsync a stash needs.
 pub(super) fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -132,11 +165,11 @@ pub(super) fn sync_dir(_dir: &Path) -> Result<(), String> {
 /// bytes changing — while these bytes carry a fresh nonce on every save, so another
 /// writer cannot land on the same one. Cheap: one 4 KiB read, not the whole box.
 pub fn prefix_digest(path: &Path) -> Option<String> {
-    use crate::vault::container::HEADER_BLOCK;
+    use crate::vault::container::DATA_START;
     use std::io::Read;
 
     let mut file = fs::File::open(path).ok()?;
-    let mut head = vec![0u8; HEADER_BLOCK];
+    let mut head = vec![0u8; DATA_START];
     let mut filled = 0;
     while filled < head.len() {
         match file.read(&mut head[filled..]) {

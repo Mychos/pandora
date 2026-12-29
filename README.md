@@ -30,7 +30,7 @@ Pandora does not.
   switchable: the mirror you add, the update check, and — only when you turn it on
   — passwords against a public breach list, sending five characters of a hash and
   nothing else.
-- **No lock-in.** JSON manifest, plain Rust, MIT, CSV export in the shape those
+- **No lock-in.** One portable file, plain Rust, MIT, CSV export in the shape those
   managers already import.
 - **Boring crypto.** Argon2id, XChaCha20-Poly1305, the Public Suffix List. Nothing
   homegrown.
@@ -277,9 +277,11 @@ click never has to be spent twice. Android's fill panel cannot do that: it may b
 all, so the app leaves it a copy of the open box instead, dropped the moment the box
 locks.
 
-A box is a 4 KiB header, 1 MiB encrypted chunks and an encrypted manifest. This
-version writes v5; a v4 box still opens and is rewritten as v5 on the next save, and
-an older container is refused rather than migrated. Byte layout in
+A v6 box is a 4 KiB immutable header, two alternating 4 KiB commit slots, 1 MiB
+encrypted chunks and an encrypted compressed manifest. A save appends only new or
+edited chunks and the manifest, then commits one slot; unchanged data is not copied.
+v4 and v5 boxes still open and are lifted to v6 on the next save, and an older
+container is refused rather than migrated. Byte layout in
 [`AGENTS.md`](AGENTS.md#vault-format).
 
 The vault core has no UI and no platform knowledge, so desktop and phone run the same
@@ -290,8 +292,8 @@ code. [`AGENTS.md`](AGENTS.md) maps the tree; the phone has
 ## Security
 
 - **Key.** Argon2id, 64 MiB, 3 passes, 4 lanes, derived off the UI thread.
-- **Cipher.** XChaCha20-Poly1305 with a random nonce, in 1 MiB chunks bound to the
-  box, the record and the position.
+- **Cipher.** XChaCha20-Poly1305 with a random nonce in 1 MiB chunks bound to the
+  box, the record and the position; the manifest is deflated CBOR sealed the same way.
 - **Size.** Padded to 4 KiB blocks with a 64 KiB floor, so a one-login box is not
   visibly smaller than a hundred.
 - **Keyfile.** Optional: a BLAKE2b digest of a file is mixed into the password. Lose
@@ -441,8 +443,8 @@ Releases — workflow, artifacts, the Android signing key, `act` — are in
 - Wayland lets no app sit above the others, so the window's pin is refused there and
   says so.
 - No video preview, no server-side sync, no plugin API.
-- The format is not frozen: this version writes v5 and still opens v4, and a future
-  version may add fields (they must be optional).
+- The format is not frozen: this version writes v6 and still opens v4 and v5, and a
+  future version may add fields (they must be optional).
 - Android packages only `arm64-v8a`.
 
 ## License

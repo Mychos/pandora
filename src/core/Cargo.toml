@@ -27,6 +27,7 @@ data-encoding = "2"
 minisign-verify = "0.3"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ciborium = "0.2"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 p256 = { version = "0.14", features = ["ecdsa"] }
 ed25519-dalek = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }

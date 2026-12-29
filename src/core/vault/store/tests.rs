@@ -631,8 +631,10 @@ fn an_empty_box_writes_no_empty_collection() {
 /// A box the previous version wrote, byte for byte: it has to keep opening, and a save
 /// has to lift it to the version this one writes.
 const FIXTURE: &[u8] = include_bytes!("../../../../tests/fixtures/v4-sample.pandora");
-/// A box this version writes, for the same reason one version later.
+/// The box v5 wrote, kept to prove the v5 container still opens and lifts.
 const FIXTURE_V5: &[u8] = include_bytes!("../../../../tests/fixtures/v5-sample.pandora");
+/// A box this version writes, for the same reason one version later.
+const FIXTURE_V6: &[u8] = include_bytes!("../../../../tests/fixtures/v6-sample.pandora");
 const FIXTURE_PASSWORD: &str = "pandora-fixture-password";
 const FIXTURE_NOTE: &str = "the note the fixture keeps";
 
@@ -862,12 +864,33 @@ fn a_box_written_by_this_version_still_opens() {
     let _ = fs::remove_file(stash_path(&p));
 }
 
+/// The v5 box still opens and the first save lifts it to the container this version
+/// writes.
+#[test]
+fn a_v5_box_still_opens_and_lifts() {
+    let p = tmp_path("fixture-v5");
+    fs::write(&p, FIXTURE_V5).unwrap();
+    let h = header(&p);
+    assert_eq!(h.version, 5, "the previous container");
+    assert!(h.recovery.is_none(), "no code was made for it");
+
+    let (_creds, mut vault) = open(&p, FIXTURE_PASSWORD, None).unwrap();
+    assert_eq!(vault.logins[0].name, "GitHub");
+    save(&p, &mut vault, &_creds).unwrap();
+    assert_eq!(header(&p).version, CURRENT_VERSION);
+    let (_c, again) = open(&p, FIXTURE_PASSWORD, None).unwrap();
+    assert_eq!(again.logins[0].name, "GitHub");
+
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
 /// The version this one writes opens with no complaint, and carries no recovery slot
 /// until one is made.
 #[test]
 fn a_box_written_by_this_version_opens() {
-    let p = tmp_path("fixture-v5");
-    fs::write(&p, FIXTURE_V5).unwrap();
+    let p = tmp_path("fixture-v6");
+    fs::write(&p, FIXTURE_V6).unwrap();
     let h = header(&p);
     assert_eq!(h.version, CURRENT_VERSION);
     assert!(h.recovery.is_none(), "no code was made for it");
@@ -882,12 +905,12 @@ fn a_box_written_by_this_version_opens() {
 }
 
 /// Run on purpose when the format is meant to move: it writes the fixture the test
-/// above holds this version to. `v4-sample.pandora` stays as it is — it is the box the
-/// *previous* version wrote, and the compatibility test.
+/// above holds this version to. `v4-sample.pandora` and `v5-sample.pandora` stay as
+/// they are — they are the boxes previous versions wrote.
 #[test]
-#[ignore = "writes tests/fixtures/v5-sample.pandora"]
-fn write_the_v4_fixture() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v5-sample.pandora");
+#[ignore = "writes tests/fixtures/v6-sample.pandora"]
+fn write_the_v5_fixture() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/v6-sample.pandora");
     let _ = fs::remove_file(&path);
     let (creds, mut vault) = create(&path, "Fixture", FIXTURE_PASSWORD, None).unwrap();
 
@@ -1112,6 +1135,129 @@ fn a_copy_that_does_not_open_never_replaces_the_box() {
 
     let _ = fs::remove_file(&src);
     let _ = fs::remove_file(&dst);
+}
+
+/// A save after the first appends a manifest and leaves the untouched chunks where
+/// they are, so a large box does not get copied on every edit.
+#[test]
+fn an_incremental_save_appends_instead_of_rewriting() {
+    let p = tmp_path("incremental");
+    let (creds, mut vault) = create(&p, "Box", "pw", None).unwrap();
+    let payload: Vec<u8> = (0..(2 * CHUNK + 123)).map(|i| (i % 251) as u8).collect();
+    let mut file = File::new("big.bin".to_owned(), payload.clone(), 1);
+    file.id = "big".to_owned();
+    vault.drive.push(Entry::File(file));
+    save(&p, &mut vault, &creds).unwrap();
+    let before = fs::metadata(&p).unwrap().len();
+    let offset = match &vault.drive[0] {
+        Entry::File(file) => file.record.as_ref().unwrap().chunks[0].offset,
+        _ => panic!("file entry"),
+    };
+
+    vault.logins.push(sample_item("login"));
+    save(&p, &mut vault, &creds).unwrap();
+    let after = fs::metadata(&p).unwrap().len();
+    assert!(after > before, "the manifest was appended");
+    assert!(
+        after - before < 64 * 1024,
+        "an unchanged chunk was not rewritten: {before} -> {after}"
+    );
+    let moved = match &vault.drive[0] {
+        Entry::File(file) => file.record.as_ref().unwrap().chunks[0].offset,
+        _ => panic!("file entry"),
+    };
+    assert_eq!(moved, offset, "the unchanged record kept its offset");
+
+    let (_c, opened) = open(&p, "pw", None).unwrap();
+    let Entry::File(file) = &opened.drive[0] else {
+        panic!("file entry");
+    };
+    assert_eq!(
+        opened.read_file(file).unwrap().as_slice(),
+        payload.as_slice(),
+        "the bytes still come back"
+    );
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+/// Erasing a large record compacts the file, and restore brings the displaced
+/// version back.
+#[test]
+fn compaction_drops_garbage_and_restore_goes_back() {
+    let p = tmp_path("compact");
+    let (creds, mut vault) = create(&p, "Box", "pw", None).unwrap();
+    let payload: Vec<u8> = (0..(2 * CHUNK)).map(|i| (i % 251) as u8).collect();
+    vault.drive.push(Entry::File(File::new(
+        "big.bin".to_owned(),
+        payload.clone(),
+        1,
+    )));
+    save(&p, &mut vault, &creds).unwrap();
+    let big = fs::metadata(&p).unwrap().len();
+
+    let id = vault.drive[0].id().to_owned();
+    vault.take(&id, 2).unwrap();
+    vault.empty_trash();
+    save(&p, &mut vault, &creds).unwrap();
+    let small = fs::metadata(&p).unwrap().len();
+    assert!(
+        small < big / 2,
+        "compaction drops the erased chunks: {small} vs {big}"
+    );
+    assert!(has_backup(&p));
+
+    let restored = restore(&p, &creds).unwrap();
+    let Entry::File(file) = &restored.drive[0] else {
+        panic!("file back from the backup");
+    };
+    assert_eq!(
+        restored.read_file(file).unwrap().as_slice(),
+        payload.as_slice()
+    );
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+/// The two commit slots alternate, so the previous version is one free level of
+/// undo without a second copy of the file.
+#[test]
+fn an_incremental_save_can_be_restored() {
+    let p = tmp_path("restore");
+    let (creds, mut vault) = create(&p, "Box", "pw", None).unwrap();
+    vault.logins.push(sample_item("one"));
+    save(&p, &mut vault, &creds).unwrap();
+    vault.logins.push(sample_item("two"));
+    save(&p, &mut vault, &creds).unwrap();
+    assert!(has_backup(&p));
+
+    let restored = restore(&p, &creds).unwrap();
+    assert_eq!(
+        restored
+            .logins
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        ["one"],
+        "the commit before the last save came back"
+    );
+    assert_eq!(
+        load(&p, &creds)
+            .unwrap()
+            .logins
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        ["one"]
+    );
+    let again = restore(&p, &creds).unwrap();
+    assert_eq!(
+        again.logins.len(),
+        2,
+        "and restoring again undoes the restore"
+    );
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
 }
 
 /// A box's name becomes the file it is kept in, and a name with nothing in it

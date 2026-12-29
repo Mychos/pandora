@@ -451,22 +451,32 @@ unlock until the prompt has been ported and tested on a device.
 
 ## Vault format
 
-A vault is one portable file. v4 is a fixed 4 KiB header, 1 MiB encrypted chunks and
-an encrypted manifest at the end. Only v4 opens; an older container is refused.
+A vault is one portable file. v6 is an immutable 4 KiB header, two 4 KiB commit slots,
+1 MiB encrypted chunks and an encrypted compressed manifest appended to the data area.
+v4 and v5 still open and are lifted to v6 on the next save; an older container is
+refused.
 
-- `CURRENT_VERSION` is 5. The header is `PANDORA5\n` followed by JSON (KDF, a random
-  `box_id`, the manifest's offset, length and nonce, and the optional recovery slot),
-  padded to 4 KiB. The manifest's AEAD tag authenticates the header fields, so the KDF
-  parameters and the recovery slot cannot be changed under the ciphertext. Changing
-  what the header covers means a new version, not an edit — which is exactly why the
-  recovery slot made v5. A `PANDORA4\n` box still opens with its own AAD (frozen at
-  `pandora4|…`), and the next save writes it as v5; an older container is refused.
+- `CURRENT_VERSION` is 6. Block 0 is `PANDORA6\n` plus the immutable JSON header (KDF
+  and random `box_id`). Blocks 1 and 2 are alternating commit slots: generation,
+  manifest offset/length/nonce, optional recovery slot and a checksum, padded to
+  4 KiB. The manifest's AEAD tag authenticates the header fields, so KDF, box id and
+  recovery cannot be changed under the ciphertext. A torn slot fails its checksum and
+  the other slot still opens the box. Changing what the header covers means a new
+  version, not an edit; v4 and v5 keep their own frozen AAD (`pandora4|…`,
+  `pandora5|…`).
 - A file or note body lives in one or more chunks outside the manifest. Each chunk is
   XChaCha20-Poly1305 with its own random nonce; its AAD binds the box id, the record
   id and kind, the chunk index, the chunk count and the plaintext length, so a chunk
-  cannot be moved to another record or position. The manifest carries the index and
-  is the only thing decrypted on open: `File.data` and `Note.body` are read on demand
-  (`Vault::read_file`, `note_text`, `copy_file_to`).
+  cannot be moved to another record or position. Those AAD strings are frozen
+  (`pandora4-chunk|…`). The manifest carries the index and is the only thing decrypted
+  on open: `File.data` and `Note.body` are read on demand (`Vault::read_file`,
+  `note_text`, `copy_file_to`).
+- Saves are incremental: chunks that did not change stay where they are, new or edited
+  chunks and a fresh manifest are appended, aligned to a block boundary and fsynced,
+  then one commit slot is rewritten and fsynced. The other slot keeps the previous
+  version for free. The file is compacted with a temp-file rewrite when garbage passes
+  half the live bytes (or on a rekey); the manifest is compact CBOR deflated before
+  sealing.
 - A file picked or dropped on the desktop stays where it is as a pending path until the save chunks it; a phone picker copy is moved to the app's staging
   folder, chunked on save and then removed. Nothing is read into memory whole.
 - Password rotation re-encrypts every chunk: the writer notices the KDF changed and
@@ -498,38 +508,36 @@ an encrypted manifest at the end. Only v4 opens; an older container is refused.
   thing that tells a copy older than the one on screen apart from a newer one. It rides
   inside the payload, so it is ciphertext like the rest, and it reads as absent (0) in a
   box written before it existed.
-- **The format is v4 and stays v4.** The policy is written down here so a feature does
-  not decide it by accident:
-  - **The payload grows, the header does not.** A new collection or field is additive:
-    `#[serde(default)]` + `skip_serializing_if`, read as empty or absent when it is not
-    there, and never a rename or a drop of one that is. `url_match` on a login is the
-    pattern: a vault nobody gave a rule to writes the JSON it always did, and
-    `an_empty_box_writes_no_empty_collection` guards the rest.
-  - **The header and its AAD are frozen.** `KdfHeader`, `box_id`, the manifest's offset,
-    length and nonce, and everything `v4_aad` covers, are a new version to touch — not
-    an edit. A payload-only change never bumps it.
-  - **One v5, and it is spent.** The recovery slot (`recovery`: salt + nonce + the
-    wrapped box key) is the change that reached the header, so the version moved to 5
-    and is frozen with it. A rekey drops the slot: what it wraps is the key being
-    replaced (`features/auth/logic.rs`).
-  - **A second factor is not a header field.** The keyfile slot already is one: a
-    secret handed to `crypto::material` before derivation, with the AEAD tag deciding
-    which secret opened the box. A YubiKey's challenge-response goes in that slot beside
-    the keyfile, never as a header flag the plaintext announces.
-- Writes are atomic (`.tmp` + `fsync` + rename). Chunks pad their last plaintext block
-  to 4 KiB, and the whole file is rounded to a 4 KiB block with a 64 KiB floor
-  (`PAD_FLOOR`), so a small box is never its own few hundred bytes and its size does
-  not leak.
-- Every write keeps the version it displaced in one `<box>.pandora.bak` beside the file:
-  a sync, a save or a repo fetch is never the last word on a box. That copy is written
-  through `private_file` (`store::stash` → `copy_private`) and not with `fs::copy`: a
-  stash inherits the box's mode otherwise, and a box somebody once left at 0644 would
-  put a second, world-readable copy of the same secret in the folder. Settings restores
-  that copy through `store::adopt`, which verifies it with the key the box already
-  holds and stashes the current file in the same slot, so a restore can be taken back.
-  A **password change drops that copy** (`store::forget_stash`), because what it holds
-  is sealed with the key the change just replaced. Rotation does not reach further than
-  this machine: see the mirror section for the repo's own history.
+- **The payload grows additively.** A new collection or field is additive:
+  `#[serde(default)]` + `skip_serializing_if`, read as empty or absent when it is not
+  there, and never a rename or a drop of one that is. `url_match` on a login is the
+  pattern: a vault nobody gave a rule to writes the payload it always did, and
+  `an_empty_box_writes_no_empty_collection` guards the rest.
+- **The container header and its AAD are versioned.** Changing `KdfHeader`, `box_id`,
+  the commit fields or anything `v4_aad` covers means a new version, not an edit. A
+  payload-only change never bumps the version. The recovery slot (`recovery`: salt +
+  nonce + wrapped box key) rides in the commit slot; a rekey drops it, because what it
+  wraps is the key being replaced (`features/auth/logic.rs`). The v4 and v5 headers and
+  AADs stay frozen so old boxes still open.
+- **A second factor is not a header field.** The keyfile slot already is one: a
+  secret handed to `crypto::material` before derivation, with the AEAD tag deciding
+  which secret opened the box. A YubiKey's challenge-response goes in that slot beside
+  the keyfile, never as a header flag the plaintext announces.
+- Full rewrites (new box, rekey, migration, compaction) are atomic (`.tmp` + `fsync` +
+  rename). Incremental saves append chunks/manifests, fsync, then rewrite one 4 KiB
+  commit slot and fsync; the other slot still holds the previous version. Chunks pad
+  their last plaintext block to 4 KiB, and the file is rounded to a 4 KiB block with a
+  64 KiB floor (`PAD_FLOOR`), so a small box is never its own few hundred bytes.
+- A full rewrite, adopt or restore keeps the version it displaced in one stash file
+  under `data_dir/backups/` (hard-linked when the filesystem and mode allow, otherwise
+  copied through `private_file`, never `fs::copy` so a box somebody left at 0644 does
+  not get a second world-readable copy). It is reused by the next full rewrite; an
+  incremental save deletes it because the older commit slot already holds the previous
+  version. `store::restore` prefers the stash, then the older v6 commit slot, and
+  commits it so a restore can be taken back. A **password change drops that copy**
+  (`store::forget_stash`), because what it holds is sealed with the key the change just
+  replaced. Rotation does not reach further than this machine: see the mirror section
+  for the repo's own history.
 - A keyfile is an optional second factor. Losing it loses the vault, so its path is
   never stored inside the vault — and the box does not say whether one was used
   either: `store::open` derives with the keyfile when one is handed over and then
@@ -549,8 +557,8 @@ an encrypted manifest at the end. Only v4 opens; an older container is refused.
   A write waits for a save already in flight (`Boxes::drain`), because the worker writes
   the file itself with an older snapshot and would otherwise land last. A save is skipped
   while a sync conflict is pending, and refuses when the file changed under it: external
-  edits are detected by the file's own bytes (`store::prefix_digest`, the 4 KiB header,
-  which carries a fresh nonce on every save), never by its mtime — a cloud mount freezes
+  edits are detected by the file's own bytes (`store::prefix_digest`, the header and
+  commit slots, which carry a fresh manifest nonce and generation on every save), never by its mtime — a cloud mount freezes
   the stamp for hours and a sync service moves it without the bytes changing, so the
   stamp is a record and not a test. `Session::seen` is what re-bases that print after a
   write, an adopt or a merge, and a different box on disk asks the user instead of

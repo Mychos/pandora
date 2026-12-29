@@ -306,7 +306,7 @@ impl App {
                                 .save(&job.path, &mut job.vault, &job.creds)
                                 .map(|()| job.vault);
                             let size = std::fs::metadata(&job.path).map(|m| m.len()).unwrap_or(0);
-                            let backup = store::stash_path(&job.path).is_file();
+                            let backup = store::has_backup(&job.path);
                             let _ = result_tx.send(SaveResult {
                                 path: job.path,
                                 version: job.version,
@@ -826,7 +826,7 @@ impl App {
         };
         self.box_meta = Some(BoxMeta {
             size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-            backup: pandora_core::vault::store::stash_path(&path).is_file(),
+            backup: pandora_core::vault::store::has_backup(&path),
             path,
         });
     }

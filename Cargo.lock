@@ -6160,6 +6160,7 @@ dependencies = [
  "data-encoding",
  "dirs 7.0.0",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.3.4",
  "hmac 0.13.0",
  "jni 0.22.4",

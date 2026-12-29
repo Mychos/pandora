@@ -203,10 +203,7 @@ impl App {
                     if save_first {
                         disk.save(&path, &mut vault, &creds)?;
                     }
-                    let backup = store::stash_path(&path);
-                    let bytes = std::fs::read(&backup)
-                        .map_err(|_| "There is no previous version beside this box".to_owned())?;
-                    store::adopt(&path, &bytes, &creds, None).map_err(|error| {
+                    store::restore(&path, &creds).map_err(|error| {
                         tf(
                             "the copy beside the box does not open with this box's key: {error}",
                             &[("error", &error)],

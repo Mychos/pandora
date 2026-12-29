@@ -2,7 +2,7 @@
 //! the file on Windows without a stale handle.
 
 use crate::vault::codec;
-use crate::vault::container::{self, Kind};
+use crate::vault::container::{self, Kind, PAD_BLOCK};
 use crate::vault::crypto::{self, Key};
 use crate::vault::model::BlobRecord;
 use std::fmt;
@@ -51,6 +51,14 @@ impl BoxReader {
         count: u32,
         plain_len: u64,
     ) -> Result<Zeroizing<Vec<u8>>, String> {
+        let expected = if plain_len == 0 {
+            0
+        } else {
+            (plain_len as usize).div_ceil(PAD_BLOCK) * PAD_BLOCK + 16
+        };
+        if chunk.len != expected as u64 {
+            return Err("Corrupt box: chunk length does not match its record".to_owned());
+        }
         let nonce = codec::decode(&chunk.nonce)?;
         let mut bytes = vec![0u8; usize::try_from(chunk.len).map_err(|_| "Chunk too large")?];
         file.seek(SeekFrom::Start(chunk.offset))
@@ -70,6 +78,10 @@ impl BoxReader {
     ) -> Result<Zeroizing<Vec<u8>>, String> {
         if record.size == 0 {
             return Ok(Zeroizing::new(Vec::new()));
+        }
+        let expected = record.size.div_ceil(container::CHUNK as u64);
+        if record.chunks.len() as u64 != expected {
+            return Err("Corrupt box: wrong number of chunks".to_owned());
         }
         let mut out = Zeroizing::new(Vec::with_capacity(fit(record.size)?));
         let mut file = File::open(&self.path).map_err(|e| format!("Cannot open the box: {e}"))?;

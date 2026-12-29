@@ -165,7 +165,7 @@ impl App {
                         s.immediate = false;
                         s.last_edit = None;
                     }
-                    s.vault.seq = vault.seq;
+                    s.vault.reconcile(vault);
                     s.conflict = false;
                     if s.remote
                         .as_ref()
@@ -194,7 +194,7 @@ impl App {
             s.save_pending = false;
             s.save_failed = saved.is_err();
             if let Ok(vault) = &saved {
-                s.vault.seq = vault.seq;
+                s.vault.reconcile(vault);
                 if s.edit_version == version {
                     s.dirty = false;
                 }

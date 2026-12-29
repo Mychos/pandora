@@ -29,18 +29,21 @@ master password.
 
 - **At rest.** The manifest and every chunk are XChaCha20-Poly1305 with a random
   24-byte nonce, under a key derived with Argon2id (64 MiB, 3 passes, 4 lanes,
-  16-byte salt). Header parameters are authenticated as the manifest's AEAD
-  associated data, so they cannot be turned down under the ciphertext
-  (`src/vault/crypto.rs`, `vault/store.rs`). Chunk AAD binds the box id, record id
-  and kind, chunk index and plaintext length, so chunks cannot be moved.
+  16-byte salt). Header parameters and the selected commit slot are authenticated
+  as the manifest's AEAD associated data, so they cannot be turned down under the
+  ciphertext (`src/vault/crypto.rs`, `vault/store.rs`). The v6 manifest is deflated
+  CBOR before sealing. Chunk AAD binds the box id, record id and kind, chunk index
+  and plaintext length, so chunks cannot be moved. Saves are append-only until a
+  compaction; two alternating checksummed commit slots keep one previous version
+  and a torn slot falls back to the other.
 - **The optional keyfile.** A second factor: the BLAKE2b-512 digest of the file is
   appended to the password before derivation, so the password alone is not enough
   and the file alone is not either. The box does not record whether a keyfile
   was used; the AEAD tag says which key the box owns. Losing the keyfile loses
   the vault.
-- **Size.** Chunk plaintext is padded to a 4 KiB block and the whole file is
-  rounded to a 4 KiB block with a 64 KiB floor, so a box with one login is not
-  visibly smaller than a box with a hundred.
+- **Size.** Chunk plaintext is padded to a 4 KiB block and the file is rounded to
+  a 4 KiB block with a 64 KiB floor, so a box with one login is not visibly smaller
+  than a box with a hundred.
 - **In memory.** The master password is used only for derivation and dropped; the
   derived key and every secret field are `Zeroizing`. Record types hand-write
   `Debug` so a panic cannot print one. Errors never repeat what a caller sent, and
@@ -176,7 +179,8 @@ reset — nothing on this side can recover a box whose code was never made.
   settings page says so, and a new code is one click after.
 - **v5.** The header grew this slot, which the AAD covers, so the version moved to 5.
   A v4 box still opens and is written as v5 on the next save; a v5 box is refused by an
-  older build, as every newer box is.
+  older build, as every newer box is. v6 keeps the same wrapped slot in its commit
+  record and is opened by this release.
 
 ## Autofill on Android
 
@@ -243,11 +247,14 @@ pandora/
   sources/               working copies of boxes pulled from a repo
 ```
 
-Beside a box there is `<box>.pandora.bak`: the one previous version, written
-through `private_file` rather than `fs::copy`, so a box somebody once left at 0644
-does not put a second, world-readable copy of the same secret in the folder. A
-password change drops that copy, because it is sealed with the key the change just
-replaced. A `<box>.pandora.<uuid>.tmp` exists only while a write is in flight.
+A full rewrite, adopt or restore keeps the one previous version in a stash under
+`backups/` (hard-linked when the filesystem and mode allow, otherwise written through
+`private_file` rather than `fs::copy`, so a box somebody once left at 0644 does not
+put a second, world-readable copy of the same secret in the folder). Ordinary v6 saves
+do not copy the file: the alternate commit slot inside the box is the previous
+version. A password change drops the stash, because it is sealed with the key the
+change just replaced. A `<box>.pandora.<uuid>.tmp` exists only while a full rewrite
+is in flight.
 
 Unlock limits are counted per box file (failures, and until when the box is
 refused); `0` attempts never refuses. An unlock that works forgets the failures.
@@ -343,7 +350,7 @@ updated by one.
 | Key derivation | Argon2id, 64 MiB, 3 passes, 4 lanes, 16-byte salt | `vault/crypto.rs` |
 | Keyfile | BLAKE2b-512 of the file, appended to the password before derivation | `vault/crypto.rs` |
 | Encryption | XChaCha20-Poly1305, random 24-byte nonce per chunk and manifest | `vault/crypto.rs`, `vault/store.rs` |
-| Header binding | header as the manifest's AEAD associated data, version-tagged (`pandora4\|…`, `pandora5\|…`) | `vault/store/header.rs` |
+| Header binding | header/commit as the manifest's AEAD associated data, version-tagged (`pandora4\|…`, `pandora5\|…`, `pandora6\|…`) | `vault/store/header.rs` |
 | Clipboard fingerprint | BLAKE2, never the text | `vault/crypto.rs`, `features/shell/clipboard.rs` |
 | Box key in prefs | 128-bit BLAKE2b digest of the canonical path | `vault/crypto.rs`, `crypto::digest` |
 | Phone seal | platform keystore (Keystore/Keychain) over the derived key | `features/auth/biometric/` |
@@ -354,14 +361,14 @@ well-known one from the RustCrypto crates, chosen for what it is.
 ## Supported versions
 
 The project is pre-1.0 and single-track: fixes land on `main`. This version reads
-v4 and v5 and writes v5; an older container is refused rather than migrated. The
+v4, v5 and v6 and writes v6; an older container is refused rather than migrated. The
 format is not frozen yet, so a new persisted field is always optional.
 
 ## Audit checklist (for an external review)
 
 - Verify Argon2id parameters and that derivation never runs on the UI thread.
 - Verify chunk AAD binding and that chunks cannot be replayed across records.
-- Verify atomic writes, fsync and `.bak` handling.
+- Verify atomic full rewrites, fsync, commit-slot fallback and previous-version handling.
 - Verify bridge protocol never returns a password in listing/match.
 - Verify autofill copy lifetime and lock behavior.
 - Verify update download hash verification and install flow.

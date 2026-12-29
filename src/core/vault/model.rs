@@ -2,6 +2,7 @@ use crate::vault::crypto;
 use crate::vault::matching::{Rule, Uri};
 use crate::vault::reader::BoxReader;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -303,7 +304,7 @@ pub struct PendingFile {
 pub struct Note {
     pub id: String,
     pub name: String,
-    #[serde(default, with = "zstr")]
+    #[serde(default, with = "zstr", skip_serializing_if = "zstr::empty")]
     pub body: Zeroizing<String>,
     /// Where the body lives in a v4 box; `None` until saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,7 +379,7 @@ pub struct File {
     /// Folder this entry lives in. None is the drive root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    #[serde(with = "b64")]
+    #[serde(default, with = "b64", skip_serializing_if = "b64::empty")]
     pub data: Zeroizing<Vec<u8>>,
     /// Where the bytes live in a v4 box; `None` until an inline file is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1006,6 +1007,50 @@ impl Vault {
         Ok(())
     }
 
+    /// Bring the chunk locations and generation settled by a save on a clone back
+    /// into the live box, without overwriting edits made while it was writing.
+    pub fn reconcile(&mut self, saved: &Vault) {
+        self.seq = saved.seq;
+        let mut entries: HashMap<&str, &Entry> = HashMap::new();
+        for entry in
+            saved.drive.iter().chain(saved.trash.iter().filter_map(
+                |trashed| match &trashed.record {
+                    Deleted::Drive(entry) => Some(entry),
+                    _ => None,
+                },
+            ))
+        {
+            entries.insert(entry.id(), entry);
+        }
+        let live = self
+            .drive
+            .iter_mut()
+            .chain(
+                self.trash
+                    .iter_mut()
+                    .filter_map(|trashed| match &mut trashed.record {
+                        Deleted::Drive(entry) => Some(entry),
+                        _ => None,
+                    }),
+            );
+        for entry in live {
+            let Some(saved) = entries.get(entry.id()) else {
+                continue;
+            };
+            match (entry, saved) {
+                (Entry::File(file), Entry::File(done)) => {
+                    file.record = done.record.clone();
+                    file.data = Zeroizing::new(Vec::new());
+                    file.pending = None;
+                }
+                (Entry::Note(note), Entry::Note(done)) => {
+                    note.record = done.record.clone();
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Every record in pane order; folders are not records.
     pub fn records(&self) -> impl Iterator<Item = Any<'_>> {
         self.logins
@@ -1131,6 +1176,10 @@ mod b64 {
     use serde::{Deserialize, Deserializer, Serializer};
     use zeroize::Zeroizing;
 
+    pub fn empty(bytes: &Zeroizing<Vec<u8>>) -> bool {
+        bytes.is_empty()
+    }
+
     pub fn serialize<S: Serializer>(bytes: &Zeroizing<Vec<u8>>, ser: S) -> Result<S::Ok, S::Error> {
         ser.collect_str(&codec::display(bytes.as_ref()))
     }
@@ -1145,6 +1194,10 @@ mod b64 {
 mod zstr {
     use serde::{Deserialize, Deserializer, Serializer};
     use zeroize::Zeroizing;
+
+    pub fn empty(s: &Zeroizing<String>) -> bool {
+        s.is_empty()
+    }
 
     pub fn serialize<S: Serializer>(s: &Zeroizing<String>, ser: S) -> Result<S::Ok, S::Error> {
         ser.serialize_str(s.as_str())

@@ -1,10 +1,11 @@
 //! The chunked writer: every record is staged first, so a failed save rolls back.
 
-use super::atomic::{parent_of, private_file, stash, sync_dir};
-use super::header::{header_block, read_header, v4_aad, V4Header};
+use super::atomic::{parent_of, private_file, snapshot, stash_path, sync_dir};
+use super::header::{commit_block, header_block, read_layout, v4_aad, Commit, Layout, V4Header};
 use super::{Credentials, CURRENT_VERSION, EXT};
 use crate::vault::codec;
-use crate::vault::container::{self, Kind, CHUNK, HEADER_BLOCK};
+use crate::vault::container::{self, Kind, CHUNK, COMMIT_BLOCK, DATA_START, HEADER_BLOCK};
+pub(super) use crate::vault::container::{PAD_BLOCK, PAD_FLOOR};
 use crate::vault::crypto::{self, Key};
 use crate::vault::model::{BlobRecord, ChunkRef, Deleted, Entry, File, Note, PendingFile, Vault};
 use crate::vault::reader::BoxReader;
@@ -15,14 +16,16 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use zeroize::Zeroizing;
 
-/// Payload padded to 4096 and never below 64 KiB, so its size says little about
-/// what is inside; trailing spaces are valid JSON.
-pub(super) const PAD_BLOCK: usize = 4096;
-pub(super) const PAD_FLOOR: usize = 64 * 1024;
+const COMPACT_FLOOR: u64 = 64 * 1024;
 
-fn pad(buf: &mut Vec<u8>) {
-    let len = buf.len().max(PAD_FLOOR);
-    buf.resize(len.div_ceil(PAD_BLOCK) * PAD_BLOCK, b' ');
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reuse {
+    /// Existing ciphertext stays where it is (append-only save).
+    Keep,
+    /// Same key, full rewrite: copy the ciphertext to the new file.
+    Copy,
+    /// Different key: decrypt and re-encrypt the record.
+    Reencrypt,
 }
 
 struct StagedFile {
@@ -224,7 +227,7 @@ fn stage_file(
     out: &mut fs::File,
     old_path: &Path,
     old_reader: Option<&BoxReader>,
-    same_key: bool,
+    reuse: Reuse,
     box_id: &str,
     key: &Key,
     staged: &mut Vec<StagedFile>,
@@ -243,12 +246,14 @@ fn stage_file(
     } else if let Some(pending) = &entry.pending {
         write_blob_from_path(out, &pending.path, Kind::File, &id, box_id, key)?
     } else if let Some(record) = &entry.old_record {
-        if same_key {
-            copy_record(out, old_path, record)?
-        } else {
-            let reader =
-                old_reader.ok_or_else(|| "The old box is not open to re-encrypt it".to_owned())?;
-            reencrypt_record(out, reader, record, Kind::File, &id, box_id, key)?
+        match reuse {
+            Reuse::Keep => record.clone(),
+            Reuse::Copy => copy_record(out, old_path, record)?,
+            Reuse::Reencrypt => {
+                let reader = old_reader
+                    .ok_or_else(|| "The old box is not open to re-encrypt it".to_owned())?;
+                reencrypt_record(out, reader, record, Kind::File, &id, box_id, key)?
+            }
         }
     } else {
         write_blob_from_bytes(out, &[], Kind::File, &id, box_id, key)?
@@ -263,7 +268,7 @@ fn stage_note(
     out: &mut fs::File,
     old_path: &Path,
     old_reader: Option<&BoxReader>,
-    same_key: bool,
+    reuse: Reuse,
     box_id: &str,
     key: &Key,
     staged: &mut Vec<StagedNote>,
@@ -278,15 +283,19 @@ fn stage_note(
     // As with a file, the staging row exists before the write can fail.
     let entry = staged.last().expect("Just staged");
     let new_record = if let Some(record) = &entry.old_record {
-        let unchanged = same_key
+        let unchanged = reuse != Reuse::Reencrypt
             && if entry.loaded {
                 crypto::digest(entry.body.as_bytes()) == record.digest
             } else {
                 entry.body.is_empty()
             };
         if unchanged {
-            copy_record(out, old_path, record)?
-        } else if entry.loaded || same_key {
+            match reuse {
+                Reuse::Keep => record.clone(),
+                Reuse::Copy => copy_record(out, old_path, record)?,
+                Reuse::Reencrypt => unreachable!("handled by the unchanged check"),
+            }
+        } else if entry.loaded || reuse != Reuse::Reencrypt {
             write_blob_from_bytes(out, entry.body.as_bytes(), Kind::Note, &id, box_id, key)?
         } else {
             let reader =
@@ -307,19 +316,15 @@ fn stage_entry(
     out: &mut fs::File,
     old_path: &Path,
     old_reader: Option<&BoxReader>,
-    same_key: bool,
+    reuse: Reuse,
     box_id: &str,
     key: &Key,
     files: &mut Vec<StagedFile>,
     notes: &mut Vec<StagedNote>,
 ) -> Result<(), String> {
     match entry {
-        Entry::File(file) => stage_file(
-            file, out, old_path, old_reader, same_key, box_id, key, files,
-        ),
-        Entry::Note(note) => stage_note(
-            note, out, old_path, old_reader, same_key, box_id, key, notes,
-        ),
+        Entry::File(file) => stage_file(file, out, old_path, old_reader, reuse, box_id, key, files),
+        Entry::Note(note) => stage_note(note, out, old_path, old_reader, reuse, box_id, key, notes),
     }
 }
 
@@ -381,7 +386,7 @@ pub(super) fn finalize(tmp: &Path, path: &Path) -> Result<(), String> {
     match fs::rename(tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let backup = crate::vault::store::stash_path(path);
+            let backup = stash_path(path);
             let _ = super::atomic::copy_private(&backup, path);
             Err(format!("Cannot finalize: {first}; then {e}"))
         }
@@ -389,60 +394,149 @@ pub(super) fn finalize(tmp: &Path, path: &Path) -> Result<(), String> {
 }
 
 /// Say "now" out loud on the file that just landed.
-///
-/// A plain disk already leaves a fresh stamp on the temp file, so this changes
-/// nothing there. A cloud mount does not: rclone served an hour from eleven hours
-/// before for a box that had just been written, and the object it uploaded carried
-/// that same stale `modifiedTime` — so every client that decides "did this change?"
-/// by stamp and size (rclone itself, a Drive or OneDrive agent) sees a box that was
-/// never touched and never pulls it. Setting it explicitly is what makes the save
-/// travel to the other devices.
 fn touch(path: &Path) {
     if let Ok(file) = fs::File::options().write(true).open(path) {
         let _ = file.set_times(fs::FileTimes::new().set_modified(SystemTime::now()));
     }
 }
 
-fn write_v4(
+fn sealed_manifest(vault: &Vault, header: &mut V4Header, key: &Key) -> Result<Vec<u8>, String> {
+    let mut plain = super::manifest::encode(vault)?;
+    let nonce = crypto::encrypt_in_place(&mut plain, key, &v4_aad(header))?;
+    header.manifest_len = plain.len() as u64;
+    header.manifest_nonce = codec::encode(&nonce);
+    Ok(plain)
+}
+
+fn pad_to_block(out: &mut fs::File, floor: bool) -> Result<(), String> {
+    let end = out
+        .stream_position()
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    let mut target = end.div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64;
+    if floor {
+        target = target.max(PAD_FLOOR as u64);
+    }
+    if target > end {
+        let zeros = vec![0u8; (target - end) as usize];
+        out.write_all(&zeros)
+            .map_err(|e| format!("Cannot write box: {e}"))?;
+    }
+    Ok(())
+}
+
+fn chunk_bytes(size: u64) -> u64 {
+    if size == 0 {
+        return 0;
+    }
+    let full = size / CHUNK as u64;
+    let rem = size % CHUNK as u64;
+    let mut total = full * (CHUNK as u64 + 16);
+    if rem > 0 {
+        let padded = rem.div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64;
+        total += padded + 16;
+    }
+    total
+}
+
+fn record_bytes(record: &BlobRecord) -> u64 {
+    record.chunks.iter().map(|chunk| chunk.len).sum()
+}
+
+fn append_base(layout: &Layout) -> u64 {
+    let Layout::V6 { slots, .. } = layout else {
+        return PAD_FLOOR as u64;
+    };
+    let end = slots
+        .iter()
+        .flatten()
+        .map(|commit| commit.manifest_offset.saturating_add(commit.manifest_len))
+        .max()
+        .unwrap_or(0);
+    end.max(PAD_FLOOR as u64).div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64
+}
+
+fn estimate_entry(entry: &Entry, live: &mut u64, appended: &mut u64) {
+    match entry {
+        Entry::File(file) => {
+            if !file.data.is_empty() {
+                let bytes = chunk_bytes(file.data.len() as u64);
+                *live += bytes;
+                *appended += bytes;
+            } else if let Some(pending) = &file.pending {
+                let bytes = chunk_bytes(pending.size);
+                *live += bytes;
+                *appended += bytes;
+            } else if let Some(record) = &file.record {
+                *live += record_bytes(record);
+            } else {
+                *appended += 0;
+            }
+        }
+        Entry::Note(note) => {
+            let changed = note.record.is_none()
+                || (note.loaded
+                    && note.body.len() as u64 != note.record.as_ref().map_or(0, |r| r.size));
+            if changed {
+                let bytes = chunk_bytes(note.body.len() as u64);
+                *live += bytes;
+                *appended += bytes;
+            } else if let Some(record) = &note.record {
+                *live += record_bytes(record);
+            }
+        }
+    }
+}
+
+fn needs_compaction(path: &Path, layout: &Layout, vault: &Vault) -> bool {
+    let Layout::V6 { slots, active, .. } = layout else {
+        return false;
+    };
+    let Some(active_commit) = slots[*active].as_ref() else {
+        return false;
+    };
+    let mut live_chunks = 0u64;
+    let mut appended = 0u64;
+    for entry in vault.drive.iter() {
+        estimate_entry(entry, &mut live_chunks, &mut appended);
+    }
+    for trashed in &vault.trash {
+        if let Deleted::Drive(entry) = &trashed.record {
+            estimate_entry(entry, &mut live_chunks, &mut appended);
+        }
+    }
+    let manifest_est = active_commit.manifest_len.max(PAD_BLOCK as u64);
+    appended += manifest_est;
+    let base = append_base(layout);
+    let final_len = base.saturating_add(appended).div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64;
+    let new_live = DATA_START as u64 + live_chunks + manifest_est;
+    let garbage = final_len.saturating_sub(new_live);
+    let _ = path;
+    garbage > COMPACT_FLOOR && garbage.saturating_mul(2) >= new_live
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_full(
     path: &Path,
     vault: &mut Vault,
     creds: &Credentials,
+    box_id: &str,
+    generation: u64,
+    reuse: Reuse,
+    old_path: &Path,
+    old_reader: Option<&BoxReader>,
     files: &mut Vec<StagedFile>,
     notes: &mut Vec<StagedNote>,
-) -> Result<String, String> {
-    let old_header = read_header(path)?;
-    if old_header.is_none() && path.exists() {
-        return Err(format!(
-            "Not a Pandora v4 box: refusing to overwrite {}",
-            path.display()
-        ));
-    }
-    let new_kdf = creds.header.clone();
-    let same_key = old_header.as_ref().is_some_and(|h| h.kdf == new_kdf);
-    let box_id = match &old_header {
-        Some(header) if same_key => header.box_id.clone(),
-        _ => codec::encode(&crypto::random_bytes::<16>()),
-    };
-    let old_reader = vault.reader.clone();
-    let old_path = path.to_path_buf();
+) -> Result<(), String> {
     let dir = parent_of(path);
     fs::create_dir_all(dir).map_err(|e| format!("Cannot create dir: {e}"))?;
     let tmp = path.with_extension(format!("{EXT}.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> Result<(), String> {
         let mut out = private_file(&tmp).map_err(|e| format!("Cannot write: {e}"))?;
-        out.write_all(&[b' '; HEADER_BLOCK])
+        out.write_all(&vec![0u8; DATA_START])
             .map_err(|e| format!("Cannot write: {e}"))?;
         for entry in vault.drive.iter_mut() {
             stage_entry(
-                entry,
-                &mut out,
-                &old_path,
-                old_reader.as_deref(),
-                same_key,
-                &box_id,
-                &creds.key,
-                files,
-                notes,
+                entry, &mut out, old_path, old_reader, reuse, box_id, &creds.key, files, notes,
             )?;
         }
         for trashed in vault.trash.iter_mut() {
@@ -450,57 +544,46 @@ fn write_v4(
                 continue;
             };
             stage_entry(
-                entry,
-                &mut out,
-                &old_path,
-                old_reader.as_deref(),
-                same_key,
-                &box_id,
-                &creds.key,
-                files,
-                notes,
+                entry, &mut out, old_path, old_reader, reuse, box_id, &creds.key, files, notes,
             )?;
         }
-        let mut manifest = serde_json::to_vec(vault).map_err(|e| format!("Serialize: {e}"))?;
-        pad(&mut manifest);
         let manifest_offset = out
             .stream_position()
             .map_err(|e| format!("Cannot write: {e}"))?;
         let mut header = V4Header {
             version: CURRENT_VERSION,
-            kdf: new_kdf,
-            box_id: box_id.clone(),
+            kdf: creds.header.clone(),
+            box_id: box_id.to_owned(),
             manifest_offset,
             manifest_len: 0,
             manifest_nonce: String::new(),
-            // A save carries the slot the session holds: clearing it is a decision,
-            // not something a write does on its own.
             recovery: creds.recovery.clone(),
         };
-        let nonce = crypto::encrypt_in_place(&mut manifest, &creds.key, &v4_aad(&header))?;
-        header.manifest_len = manifest.len() as u64;
-        header.manifest_nonce = codec::encode(&nonce);
+        let manifest = sealed_manifest(vault, &mut header, &creds.key)?;
         out.write_all(&manifest)
             .map_err(|e| format!("Cannot write: {e}"))?;
-        let end = out
-            .stream_position()
-            .map_err(|e| format!("Cannot write: {e}"))?;
+        pad_to_block(&mut out, true)?;
+        out.sync_all().map_err(|e| format!("Fsync: {e}"))?;
         let block = header_block(&header)?;
         out.seek(SeekFrom::Start(0))
             .map_err(|e| format!("Cannot write: {e}"))?;
         out.write_all(&block)
             .map_err(|e| format!("Cannot write: {e}"))?;
-        out.seek(SeekFrom::Start(end))
+        let commit = Commit::new(
+            generation,
+            manifest_offset,
+            header.manifest_len,
+            header.manifest_nonce.clone(),
+            creds.recovery.clone(),
+        );
+        let commit = commit_block(&commit)?;
+        out.seek(SeekFrom::Start(HEADER_BLOCK as u64))
             .map_err(|e| format!("Cannot write: {e}"))?;
-        let padded_end = end.div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64;
-        let target = padded_end.max(PAD_FLOOR as u64);
-        if target > end {
-            out.write_all(&vec![0u8; (target - end) as usize])
-                .map_err(|e| format!("Cannot write: {e}"))?;
-        }
+        out.write_all(&commit)
+            .map_err(|e| format!("Cannot write: {e}"))?;
         out.sync_all().map_err(|e| format!("Fsync: {e}"))?;
         drop(out);
-        stash(path);
+        snapshot(path);
         finalize(&tmp, path)?;
         touch(path);
         let _ = sync_dir(dir);
@@ -510,6 +593,165 @@ fn write_v4(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    Ok(())
+}
+
+fn write_append(
+    path: &Path,
+    vault: &mut Vault,
+    creds: &Credentials,
+    layout: &Layout,
+    files: &mut Vec<StagedFile>,
+    notes: &mut Vec<StagedNote>,
+) -> Result<(), String> {
+    let Layout::V6 {
+        header,
+        slots,
+        active,
+    } = layout
+    else {
+        return Err("Append save needs a v6 box".to_owned());
+    };
+    let active_commit = slots[*active]
+        .as_ref()
+        .ok_or_else(|| "Corrupt box: missing commit".to_owned())?;
+    let base = append_base(layout);
+    let mut out = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("Cannot open box: {e}"))?;
+    out.set_len(base)
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    out.seek(SeekFrom::Start(base))
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    for entry in vault.drive.iter_mut() {
+        stage_entry(
+            entry,
+            &mut out,
+            path,
+            None,
+            Reuse::Keep,
+            &header.box_id,
+            &creds.key,
+            files,
+            notes,
+        )?;
+    }
+    for trashed in vault.trash.iter_mut() {
+        let Deleted::Drive(entry) = &mut trashed.record else {
+            continue;
+        };
+        stage_entry(
+            entry,
+            &mut out,
+            path,
+            None,
+            Reuse::Keep,
+            &header.box_id,
+            &creds.key,
+            files,
+            notes,
+        )?;
+    }
+    let manifest_offset = out
+        .stream_position()
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    let mut header_view = V4Header {
+        version: CURRENT_VERSION,
+        kdf: creds.header.clone(),
+        box_id: header.box_id.clone(),
+        manifest_offset,
+        manifest_len: 0,
+        manifest_nonce: String::new(),
+        recovery: creds.recovery.clone(),
+    };
+    let manifest = sealed_manifest(vault, &mut header_view, &creds.key)?;
+    out.write_all(&manifest)
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    pad_to_block(&mut out, false)?;
+    out.sync_all().map_err(|e| format!("Fsync: {e}"))?;
+    let generation = active_commit
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| "Box generation overflow".to_owned())?;
+    let commit = Commit::new(
+        generation,
+        manifest_offset,
+        header_view.manifest_len,
+        header_view.manifest_nonce.clone(),
+        creds.recovery.clone(),
+    );
+    let block = commit_block(&commit)?;
+    let slot = 1 - *active;
+    out.seek(SeekFrom::Start((HEADER_BLOCK + slot * COMMIT_BLOCK) as u64))
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    out.write_all(&block)
+        .map_err(|e| format!("Cannot write box: {e}"))?;
+    out.sync_all().map_err(|e| format!("Fsync: {e}"))?;
+    drop(out);
+    let _ = fs::remove_file(stash_path(path));
+    touch(path);
+    let _ = sync_dir(parent_of(path));
+    Ok(())
+}
+
+fn write_box(
+    path: &Path,
+    vault: &mut Vault,
+    creds: &Credentials,
+    files: &mut Vec<StagedFile>,
+    notes: &mut Vec<StagedNote>,
+) -> Result<String, String> {
+    let layout = read_layout(path)?;
+    if layout.is_none() && path.exists() {
+        return Err(format!(
+            "Not a Pandora v4 box: refusing to overwrite {}",
+            path.display()
+        ));
+    }
+    let old_header = layout.as_ref().map(Layout::view);
+    let same_key = old_header
+        .as_ref()
+        .is_some_and(|header| header.kdf == creds.header);
+    let box_id = match &old_header {
+        Some(header) if same_key => header.box_id.clone(),
+        _ => codec::encode(&crypto::random_bytes::<16>()),
+    };
+    let old_reader = vault.reader.clone();
+    let old_path = path.to_path_buf();
+    if same_key {
+        if let Some(layout @ Layout::V6 { .. }) = &layout {
+            if !needs_compaction(path, layout, vault) {
+                write_append(path, vault, creds, layout, files, notes)?;
+                return Ok(box_id);
+            }
+        }
+    }
+    let reuse = if same_key {
+        Reuse::Copy
+    } else {
+        Reuse::Reencrypt
+    };
+    let generation = if same_key {
+        layout
+            .as_ref()
+            .map_or(1, |layout| layout.generation().saturating_add(1))
+    } else {
+        1
+    };
+    write_full(
+        path,
+        vault,
+        creds,
+        &box_id,
+        generation,
+        reuse,
+        &old_path,
+        old_reader.as_deref(),
+        files,
+        notes,
+    )?;
     Ok(box_id)
 }
 
@@ -551,7 +793,7 @@ pub fn save(path: &Path, vault: &mut Vault, creds: &Credentials) -> Result<(), S
     vault.seq = vault.seq.saturating_add(1);
     let mut files = Vec::new();
     let mut notes = Vec::new();
-    let result = write_v4(path, vault, creds, &mut files, &mut notes);
+    let result = write_box(path, vault, creds, &mut files, &mut notes);
     match result {
         Ok(box_id) => {
             finish_staged(vault, &mut files, &mut notes);

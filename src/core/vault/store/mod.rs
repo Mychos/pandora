@@ -4,6 +4,7 @@
 
 mod atomic;
 mod header;
+mod manifest;
 mod write;
 
 #[cfg(test)]
@@ -16,17 +17,22 @@ pub use atomic::{
 pub use write::save;
 
 use crate::vault::codec;
+use crate::vault::container::COMMIT_BLOCK;
 use crate::vault::crypto::{self, KdfParams, Key};
 use crate::vault::model::Vault;
 use crate::vault::Failure;
-use atomic::{parent_of, sync_dir};
-use header::{decrypt_manifest, header, read_header, KdfHeader, V4Header};
+use atomic::{parent_of, snapshot, sync_dir};
+use header::{
+    commit_block, decrypt_manifest, header, read_header, read_layout, Commit, KdfHeader, Layout,
+    V4Header,
+};
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
-pub const CURRENT_VERSION: u32 = 5;
+pub const CURRENT_VERSION: u32 = 6;
 
 /// A second factor that answers a challenge: the YubiKey's HMAC-SHA1 response. It is a
 /// parameter rather than a call so a test can derive with an answer no hardware gives.
@@ -435,9 +441,84 @@ pub fn adopt(
         return Err(Failure::RolledBack.to_string());
     }
     let dir = parent_of(path);
-    stash(path);
+    snapshot(path);
     fs::rename(&candidate, path).map_err(|e| format!("cannot finalize: {e}"))?;
     sync_dir(dir)?;
     // The candidate's reader names a file that no longer exists; reload from the final path.
     load(path, creds)
+}
+
+/// Whether the box can go back one step: a full-rewrite stash or two v6 commits.
+pub fn has_backup(path: &Path) -> bool {
+    if stash_path(path).is_file() {
+        return true;
+    }
+    matches!(
+        read_layout(path),
+        Ok(Some(Layout::V6 { slots, .. })) if slots.iter().flatten().count() >= 2
+    )
+}
+
+/// Put the box back one version: the copy a rewrite or adopt stashed beside its
+/// data when there is one, else the older v6 commit slot.
+pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
+    let stash = stash_path(path);
+    if stash.is_file() {
+        let bytes = fs::read(&stash).map_err(|e| format!("Cannot read backup: {e}"))?;
+        return adopt(path, &bytes, creds, None);
+    }
+    if let Ok(Some(Layout::V6 {
+        header,
+        slots,
+        active,
+    })) = read_layout(path)
+    {
+        let previous = (0..2).find(|slot| {
+            *slot != active
+                && slots[*slot]
+                    .as_ref()
+                    .zip(slots[active].as_ref())
+                    .is_some_and(|(prev, now)| prev.generation < now.generation)
+        });
+        if let Some(index) = previous {
+            let prev = slots[index].as_ref().expect("checked above");
+            let view = V4Header {
+                version: header.version,
+                kdf: header.kdf.clone(),
+                box_id: header.box_id.clone(),
+                manifest_offset: prev.manifest_offset,
+                manifest_len: prev.manifest_len,
+                manifest_nonce: prev.manifest_nonce.clone(),
+                recovery: prev.recovery.clone(),
+            };
+            let vault = decrypt_manifest(path, &view, &creds.key)?;
+            let next = slots[active]
+                .as_ref()
+                .expect("active commit")
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| "Box generation overflow".to_owned())?;
+            let commit = Commit::new(
+                next,
+                prev.manifest_offset,
+                prev.manifest_len,
+                prev.manifest_nonce.clone(),
+                prev.recovery.clone(),
+            );
+            let block = commit_block(&commit)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|e| format!("Cannot write box: {e}"))?;
+            file.seek(SeekFrom::Start(
+                (crate::vault::container::HEADER_BLOCK + index * COMMIT_BLOCK) as u64,
+            ))
+            .map_err(|e| format!("Cannot write box: {e}"))?;
+            file.write_all(&block)
+                .map_err(|e| format!("Cannot write box: {e}"))?;
+            file.sync_all().map_err(|e| format!("Fsync: {e}"))?;
+            return Ok(vault);
+        }
+    }
+    Err("There is no previous version beside this box".to_owned())
 }
