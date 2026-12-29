@@ -67,18 +67,22 @@ pub fn load_preview(vault: &Vault, file: &File) -> CachedPreview {
 
 pub fn load_pdf_page(vault: &Vault, file: &File, page: usize) -> CachedPreview {
     let key = preview_key(file);
-    let data = match vault.read_file(file) {
-        Ok(bytes) => match render_pdf(bytes.to_vec(), page) {
-            Ok(pdf) => Preview::Pdf {
-                image: pdf.image,
-                page: pdf.page,
-                pages: pdf.pages,
-                width: pdf.width,
-                height: pdf.height,
+    let data = if file.bytes() as u64 > PREVIEW_LIMIT {
+        Preview::Unsupported(t("too large to preview — save it to open").into())
+    } else {
+        match vault.read_file(file) {
+            Ok(bytes) => match render_pdf(bytes.to_vec(), page) {
+                Ok(pdf) => Preview::Pdf {
+                    image: pdf.image,
+                    page: pdf.page,
+                    pages: pdf.pages,
+                    width: pdf.width,
+                    height: pdf.height,
+                },
+                Err(message) => Preview::Unsupported(message.into()),
             },
-            Err(message) => Preview::Unsupported(message.into()),
-        },
-        Err(_) => Preview::Unsupported(t("no preview for this file").into()),
+            Err(_) => Preview::Unsupported(t("no preview for this file").into()),
+        }
     };
     CachedPreview { key, data }
 }
