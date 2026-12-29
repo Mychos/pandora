@@ -47,12 +47,12 @@ pub fn editor(
     let viewport_width = window.viewport_size().width.as_f32();
     let content_width = if modal {
         if compact {
-            viewport_width - 58.0
+            viewport_width - 28.0 - ui::SCROLL_SPACE
         } else {
             520.0_f32.min(viewport_width - 70.0)
         }
     } else if compact {
-        viewport_width - 58.0
+        viewport_width - 28.0
     } else {
         let pane = viewport_width - if app.list_hidden { 0.0 } else { app.list_width };
         pane - 78.0
@@ -93,13 +93,14 @@ pub fn editor(
             EntryPanel::Fields => "entry-fields-scroll",
             EntryPanel::Typing => "entry-typing-scroll",
         };
+        let gutter = if compact { ui::SCROLL_SPACE } else { 0.0 };
         let body = div()
             .flex()
             .flex_col()
             .w_full()
             .h(px(ui::editor_height(window, false)))
-            .child(div().flex_none().child(header))
-            .child(div().flex_none().py(px(10.0)).child(tabs))
+            .child(div().flex_none().pr(px(gutter)).child(header))
+            .child(div().flex_none().py(px(10.0)).pr(px(gutter)).child(tabs))
             .child(ui::editor_scroll(key, content, window, cx));
         ui::overlay(
             "entry-modal",
@@ -114,28 +115,11 @@ pub fn editor(
             520.0,
             body.into_any_element(),
         )
-    } else {
+    } else if compact {
         let handle = ui::scroll_handle("entry-editor-pane", window, cx);
-        let card = div()
-            .w_full()
-            .min_h(gpui::relative(1.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(p.hair)
-            .bg(p.panel)
-            .p(px(ui::card_padding(compact)))
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(div().h(px(if compact { 8.0 } else { 12.0 })))
-            .child(tabs)
-            .child(div().h(px(if compact { 12.0 } else { 16.0 })))
-            .child(content);
-        let margin = if compact { 16.0 } else { 20.0 };
         div()
             .size_full()
             .bg(p.paper)
-            .py(px(margin))
             .child(
                 div()
                     .relative()
@@ -146,14 +130,69 @@ pub fn editor(
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&handle)
-                            .px(px(margin))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_h(gpui::relative(1.0))
+                                    .p(px(14.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(header)
+                                    .child(div().h(px(8.0)))
+                                    .child(tabs)
+                                    .child(div().h(px(12.0)))
+                                    .child(content),
+                            ),
+                    )
+                    .child(ui::scrollbar(
+                        "entry-editor-pane",
+                        &handle,
+                        ui::page_rail(14.0),
+                        true,
+                        window,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    } else {
+        let handle = ui::scroll_handle("entry-editor-pane", window, cx);
+        let card = div()
+            .w_full()
+            .min_h(gpui::relative(1.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(p.hair)
+            .bg(p.panel)
+            .p(px(ui::card_padding(false)))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().h(px(12.0)))
+            .child(tabs)
+            .child(div().h(px(16.0)))
+            .child(content);
+        div()
+            .size_full()
+            .bg(p.paper)
+            .py(px(20.0))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("entry-editor-pane")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .px(px(20.0))
                             .child(card),
                     )
                     .child(ui::scrollbar(
                         "entry-editor-pane",
                         &handle,
-                        ui::page_rail(margin),
-                        compact,
+                        ui::page_rail(20.0),
+                        false,
                         window,
                         cx,
                     )),
