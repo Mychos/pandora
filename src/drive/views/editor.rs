@@ -132,6 +132,8 @@ pub(super) fn editor(
     let viewport_width = window.viewport_size().width.as_f32();
     let content_width = if modal {
         modal_width(viewport_width)
+    } else if compact {
+        (viewport_width - 28.0).max(0.0)
     } else {
         (viewport_width - 58.0).max(0.0)
     };
@@ -831,11 +833,7 @@ pub(super) fn editor(
         let width = modal_width(viewport_width);
         let panel = if fill_modal {
             let card = card.h(px(ui::editor_height(window, true)));
-            if is_file {
-                card.child(body)
-            } else {
-                card.child(ui::editor_scroll("drive-editor-scroll", body, window, cx))
-            }
+            card.child(body)
         } else {
             card.child(body)
         };
@@ -853,14 +851,12 @@ pub(super) fn editor(
             width,
             panel.into_any_element(),
         )
-    } else {
+    } else if compact {
         let card = card.flex_1().child(body);
         let scroll_handle = ui::scroll_handle("drive-editor-pane", window, cx);
-        let margin = if compact { 16.0 } else { 20.0 };
         div()
             .size_full()
             .bg(p.paper)
-            .py(px(margin))
             .child(
                 div()
                     .relative()
@@ -871,16 +867,11 @@ pub(super) fn editor(
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&scroll_handle)
-                            .px(px(margin))
                             .child(
                                 div()
                                     .w_full()
                                     .min_h(gpui::relative(1.0))
-                                    .rounded(px(10.0))
-                                    .border_1()
-                                    .border_color(p.hair)
-                                    .bg(p.panel)
-                                    .p(px(ui::card_padding(compact)))
+                                    .p(px(14.0))
                                     .flex()
                                     .flex_col()
                                     .child(card),
@@ -889,8 +880,50 @@ pub(super) fn editor(
                     .child(ui::scrollbar(
                         "drive-editor-pane",
                         &scroll_handle,
-                        ui::page_rail(margin),
-                        compact,
+                        ui::page_rail(14.0),
+                        true,
+                        window,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    } else {
+        let card = card.flex_1().child(body);
+        let scroll_handle = ui::scroll_handle("drive-editor-pane", window, cx);
+        div()
+            .size_full()
+            .bg(p.paper)
+            .py(px(20.0))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("drive-editor-pane")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll_handle)
+                            .px(px(20.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_h(gpui::relative(1.0))
+                                    .rounded(px(10.0))
+                                    .border_1()
+                                    .border_color(p.hair)
+                                    .bg(p.panel)
+                                    .p(px(ui::card_padding(false)))
+                                    .flex()
+                                    .flex_col()
+                                    .child(card),
+                            ),
+                    )
+                    .child(ui::scrollbar(
+                        "drive-editor-pane",
+                        &scroll_handle,
+                        ui::page_rail(20.0),
+                        false,
                         window,
                         cx,
                     )),
