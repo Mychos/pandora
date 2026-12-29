@@ -1,7 +1,7 @@
 use gpui::InteractiveElement as _;
 use gpui::StatefulInteractiveElement as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px, relative};
 
 use crate::boxes::domain::Screen;
 use crate::settings::domain as prefs;
@@ -91,7 +91,7 @@ pub fn unlock(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyE
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(top(window)))
+        .pt(px(if compact { top(window) } else { 24.0 }))
         .pb(px(24.0))
         .child(
             div()
@@ -129,7 +129,9 @@ pub fn unlock(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyE
                     div()
                         .w_full()
                         .flex()
-                        .justify_center()
+                        .flex_col()
+                        .items_center()
+                        .when(!compact, |d| d.min_h(relative(1.0)).justify_center())
                         .pl(px(if compact { 14.0 } else { 20.0 }))
                         .pr(px(if compact { 14.0 } else { 20.0 }))
                         .child(content),

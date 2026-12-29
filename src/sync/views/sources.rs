@@ -1,6 +1,6 @@
 use gpui::InteractiveElement as _;
 use gpui::StatefulInteractiveElement as _;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px, relative};
 use pandora_core::shared::i18n::t;
 
 use crate::auth::domain::Side;
@@ -58,11 +58,11 @@ pub fn sources(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(top(window)))
+        .pt(px(if compact { top(window) } else { 24.0 }))
         .pb(px(if compact { 14.0 } else { 24.0 }))
         .child(wordmark(window))
         .child(div().h(px(17.0)))
-        .child(div().w_full().child(picker))
+        .child(div().w_full().flex().justify_center().child(picker))
         .child(div().h(px(14.0)));
 
     if compact {
@@ -133,7 +133,10 @@ pub fn sources(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
                 .child(
                     div()
                         .w_full()
+                        .min_h(relative(1.0))
                         .flex()
+                        .flex_col()
+                        .items_center()
                         .justify_center()
                         .pl(px(20.0))
                         .pr(px(20.0))

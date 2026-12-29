@@ -18,14 +18,11 @@ pub(crate) fn wordmark(window: &Window) -> AnyElement {
         .items_center()
         .gap(px(12.0))
         .child(theme::logo_fit(size, ACCENT))
-        .child(
-            ui::text(
-                t("Save your secrets inside Pandora’s box"),
-                theme::SMALL,
-                p.muted,
-            )
-            .pl(px(2.0)),
-        )
+        .child(ui::text(
+            t("Save your secrets inside Pandora’s box"),
+            theme::SMALL,
+            p.muted,
+        ))
         .into_any_element()
 }
 

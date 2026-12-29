@@ -32,7 +32,7 @@ pub fn logo_bar() -> gpui::Img {
 
 pub fn logo_fit(height: f32, _color: Rgba) -> gpui::Img {
     let render = baked_png(include_bytes!("../../../assets/logo-96.png"), "logo-96");
-    gpui::img(render).w(px(102.0)).h(px(height))
+    gpui::img(render).w(px(height * 102.0 / 96.0)).h(px(height))
 }
 
 pub(crate) fn baked_png(

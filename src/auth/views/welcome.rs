@@ -114,7 +114,7 @@ pub fn welcome(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(top(window)))
+        .pt(px(if compact { top(window) } else { 24.0 }))
         .pb(px(24.0))
         .child(
             div()
@@ -162,7 +162,9 @@ pub fn welcome(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
                     div()
                         .w_full()
                         .flex()
-                        .justify_center()
+                        .flex_col()
+                        .items_center()
+                        .when(!compact, |d| d.min_h(relative(1.0)).justify_center())
                         .pl(px(if compact { 14.0 } else { 20.0 }))
                         .pr(px(if compact { 14.0 } else { 20.0 }))
                         .child(content),
