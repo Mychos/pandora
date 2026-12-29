@@ -26,16 +26,22 @@ pub fn brand_picker(
         .as_ref()
         .and_then(|s| s.vault.logins.iter().find(|l| l.id == id))
         .and_then(|l| l.icon.clone());
-    let gap = 6.0;
     let available = if compact {
-        (window.viewport_size().width.as_f32() - 58.0).max(120.0)
+        (window.viewport_size().width.as_f32() - 28.0).max(120.0)
     } else {
         354.0
     };
     let target = if compact { 44.0 } else { 34.0 };
     let total = 1 + theme::Brand::ALL.len();
-    let cols = (((available + gap) / (target + gap)).floor() as usize).clamp(1, total);
-    let cell = ((available - gap * (cols as f32 - 1.0)) / cols as f32).max(28.0);
+    let cols = (((available + 6.0) / (target + 6.0)).floor() as usize).clamp(1, total);
+    let cell = ((available - 6.0 * (cols as f32 - 1.0)) / cols as f32)
+        .floor()
+        .max(28.0);
+    let gap = if cols > 1 {
+        ((available - cell * cols as f32) / (cols as f32 - 1.0)).max(0.0)
+    } else {
+        0.0
+    };
     let glyph = if compact { 18.0 } else { 17.0 };
     let mut cells: Vec<AnyElement> = Vec::new();
     let clear_selected = current.is_none();

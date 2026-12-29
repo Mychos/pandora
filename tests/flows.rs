@@ -1370,23 +1370,23 @@ fn compact_brand_picker_fills_the_modal(cx: &mut TestAppContext) {
     click(cx, "entry-icon");
     let grid = cx.debug_bounds("brand-grid").expect("brand grid");
     let clear = cx.debug_bounds("brand-clear").expect("clear cell");
-    let apple = cx.debug_bounds("brand-apple").expect("apple cell");
     let microsoft = cx.debug_bounds("brand-microsoft").expect("microsoft cell");
+    let amazon = cx.debug_bounds("brand-amazon").expect("amazon cell");
     assert!(
-        (grid.size.width.as_f32() - 342.0).abs() < 1.5,
+        (grid.size.width.as_f32() - 372.0).abs() < 1.5,
         "the grid fills the compact panel: {}",
         grid.size.width.as_f32()
     );
     assert!(
-        (clear.top() - apple.top()).as_f32().abs() < 0.5,
+        (clear.top() - microsoft.top()).as_f32().abs() < 0.5,
         "the first row takes as many cells as fit"
     );
     assert!(
-        (apple.right() - grid.right()).as_f32().abs() < 1.5,
-        "a full row ends flush with the grid"
+        (microsoft.right() - grid.right()).as_f32().abs() < 1.5,
+        "a full row ends flush with the grid: {microsoft:?} {grid:?}"
     );
     assert!(
-        microsoft.top() > clear.top(),
+        amazon.top() > clear.top(),
         "the next cell wraps to a new row"
     );
 }
