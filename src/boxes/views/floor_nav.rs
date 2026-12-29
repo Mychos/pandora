@@ -24,7 +24,6 @@ fn slot(
     let p = theme::palette();
     div()
         .id(id)
-        .w(px(44.0))
         .h_full()
         .relative()
         .flex()
@@ -51,11 +50,6 @@ fn slot(
 
 pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
     let p = theme::palette();
-    let width = ui::viewport_width();
-    // Keep six independent touch targets, giving up gaps before target width.
-    let side = (width / 6.0).min(44.0);
-    let margin = ((width - 6.0 * side) / 2.0).clamp(0.0, 16.0);
-    let gap = ((width - 2.0 * margin - 6.0 * side) / 5.0).clamp(0.0, 10.0);
     let session = app.boxes.session.as_ref();
     let want = session.map(|s| s.tab);
     let screen = app.screen;
@@ -65,6 +59,8 @@ pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
         .right_0()
         .bottom_0()
         .h(px(theme::NAV))
+        .flex()
+        .items_center()
         .bg(p.panel)
         .border_t_1()
         .border_color(p.hair)
@@ -87,28 +83,16 @@ pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
                     cx.notify();
                 }),
             )
-            .absolute()
-            .w(px(side))
-            .left(px(margin))
-            .top_0(),
+            .flex_1(),
         );
 
-        let panes_left = (width - 4.0 * side - 3.0 * gap) / 2.0;
-        let mut panes = div()
-            .absolute()
-            .left(px(panes_left))
-            .top_0()
-            .h_full()
-            .flex()
-            .gap(px(gap))
-            .occlude();
         for (pane, icon, label) in [
             (Tab::Passwords, Icon::Key, t("Passwords")),
             (Tab::Drive, Icon::Folder, t("Files")),
             (Tab::Codes, Icon::RefreshCw, t("Codes")),
         ] {
             let on = screen == Screen::Main && want == Some(pane);
-            panes = panes.child(
+            row = row.child(
                 slot(
                     ElementId::Name(format!("floor-{label}").into()),
                     gpui::Role::Tab,
@@ -123,51 +107,63 @@ pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
                         cx.notify();
                     }),
                 )
-                .w(px(side)),
+                .flex_1(),
             );
         }
-        row = row.child(panes);
 
-        row = row.child(
-            slot(
-                ElementId::Name("floor-lock".into()),
-                gpui::Role::Button,
-                Icon::LockKeyhole,
-                p.error,
-                false,
-                true,
-                t("Lock box").to_owned(),
-                cx.listener(|this, _, _, cx| this.lock(cx)),
+        row = row
+            .child(
+                slot(
+                    ElementId::Name("floor-lock".into()),
+                    gpui::Role::Button,
+                    Icon::LockKeyhole,
+                    p.error,
+                    false,
+                    true,
+                    t("Lock box").to_owned(),
+                    cx.listener(|this, _, _, cx| this.lock(cx)),
+                )
+                .flex_1(),
             )
-            .absolute()
-            .w(px(side))
-            .right(px(margin + side + gap))
-            .top_0(),
+            .child(
+                slot(
+                    ElementId::Name("floor-back".into()),
+                    gpui::Role::Button,
+                    Icon::Back,
+                    p.muted,
+                    false,
+                    crate::shell::views::can_back(app),
+                    "Back".to_owned(),
+                    cx.listener(|this, _, _, cx| {
+                        if !this.back(cx) && this.screen != Screen::Sources {
+                            this.screen = Screen::Sources;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .flex_1(),
+            );
+    } else {
+        let can = crate::shell::views::can_back(app);
+        row = row.justify_end().child(
+            slot(
+                ElementId::Name("floor-back".into()),
+                gpui::Role::Button,
+                Icon::Back,
+                p.muted,
+                false,
+                can,
+                "Back".to_owned(),
+                cx.listener(|this, _, _, cx| {
+                    if !this.back(cx) && this.screen != Screen::Sources {
+                        this.screen = Screen::Sources;
+                        cx.notify();
+                    }
+                }),
+            )
+            .w(px(44.0)),
         );
     }
-
-    let can = crate::shell::views::can_back(app);
-    row = row.child(
-        slot(
-            ElementId::Name("floor-back".into()),
-            gpui::Role::Button,
-            Icon::Back,
-            p.muted,
-            false,
-            can,
-            "Back".to_owned(),
-            cx.listener(|this, _, _, cx| {
-                if !this.back(cx) && this.screen != Screen::Sources {
-                    this.screen = Screen::Sources;
-                    cx.notify();
-                }
-            }),
-        )
-        .absolute()
-        .w(px(side))
-        .right(px(margin))
-        .top_0(),
-    );
 
     row.into_any_element()
 }
