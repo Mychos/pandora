@@ -106,10 +106,18 @@ fn span_label(label: SharedString, color: Rgba, left: f32) -> Div {
         .child(label)
 }
 
+fn spin() -> f32 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let elapsed = EPOCH.get_or_init(Instant::now).elapsed().as_secs_f32();
+    (elapsed / 1.2).fract()
+}
+
 pub fn busy_primary(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
-    use gpui_kit::component::{Sizable, spinner::Spinner};
     let label = label.into();
     let fg = theme::rgb(0xffffff);
+    // ponytail: the busy tick (80 ms) repaints this; give the spinner its own timer if it ever shows outside an op.
     let el = div()
         .id(id)
         .w_full()
@@ -122,7 +130,11 @@ pub fn busy_primary(id: &'static str, label: impl Into<SharedString>) -> Statefu
         .rounded(px(6.0))
         .bg(theme::ACCENT)
         .text_size(px(15.0))
-        .child(Spinner::new().with_size(px(15.0)).color(fg.into()))
+        .child(
+            theme::icon_svg(Icon::Loader, 15.0)
+                .text_color(fg)
+                .with_transformation(gpui::Transformation::rotate(gpui::percentage(spin()))),
+        )
         .child(span_label(label.clone(), fg, 1.0));
     actionable(el, label, false)
 }

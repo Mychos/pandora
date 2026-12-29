@@ -49,6 +49,7 @@ pub enum Icon {
     Mute,
     Pin,
     Check,
+    Loader,
 }
 
 impl Icon {
@@ -101,6 +102,7 @@ impl Icon {
             Icon::Mute => include_bytes!("../../../assets/icons/volume-x.svg"),
             Icon::Pin => include_bytes!("../../../assets/icons/pin.svg"),
             Icon::Check => include_bytes!("../../../assets/icons/check.svg"),
+            Icon::Loader => include_bytes!("../../../assets/icons/loader.svg"),
         }
     }
 
@@ -153,6 +155,7 @@ impl Icon {
             Icon::Mute => "Mute",
             Icon::Pin => "Keep window on top",
             Icon::Check => "Check",
+            Icon::Loader => "Loading",
         }
     }
 }
