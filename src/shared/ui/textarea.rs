@@ -1,5 +1,5 @@
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, Div, ParentElement, Styled, Window, div, px};
+use gpui::{Context, Div, InteractiveElement as _, ParentElement, Styled, Window, div, px};
 use gpui_kit::component::input::TextareaState;
 
 use crate::shared::theme::{self};
@@ -38,7 +38,12 @@ pub fn obscure(text: &str) -> String {
         .collect()
 }
 
-fn textarea(state: &gpui::Entity<TextareaState>, disabled: bool, readonly: bool) -> Div {
+fn textarea(
+    state: &gpui::Entity<TextareaState>,
+    disabled: bool,
+    readonly: bool,
+    label: &str,
+) -> Div {
     let p = theme::palette();
     div()
         .flex()
@@ -56,11 +61,13 @@ fn textarea(state: &gpui::Entity<TextareaState>, disabled: bool, readonly: bool)
                 .bordered(false)
                 .disabled(disabled)
                 .readonly(readonly)
+                .aria_label(label.to_owned())
                 .w_full()
-                .h(gpui::relative(1.0))
+                .flex_1()
                 .min_h(px(0.0))
-                .px(px(0.0))
-                .py(px(0.0))
+                .pl(px(8.0))
+                .pr(px(72.0))
+                .py(px(8.0))
                 .text_size(px(15.0)),
         )
 }
@@ -86,22 +93,14 @@ pub(crate) fn notes(
         ),
         Lang::En => ("Show notes", "Hide notes", "Copy notes"),
     };
-    let header = div()
+    let actions = div()
+        .absolute()
+        .top(px(4.0))
+        .right(px(4.0))
         .flex()
-        .flex_none()
         .items_center()
         .gap(px(4.0))
-        .pl(px(10.0))
-        .pr(px(4.0))
-        .py(px(4.0))
-        .border_b_1()
-        .border_color(p.hair)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(super::label(t("notes"))),
-        )
+        .occlude()
         .child(super::icon_button(
             format!("{id}-reveal"),
             if shown { Icon::EyeOff } else { Icon::Eye },
@@ -123,6 +122,7 @@ pub(crate) fn notes(
             copy,
         ));
     div()
+        .relative()
         .flex()
         .flex_col()
         .w_full()
@@ -131,6 +131,10 @@ pub(crate) fn notes(
         .rounded(px(6.0))
         .bg(p.elev)
         .overflow_hidden()
-        .child(header)
-        .child(textarea(state, false, !shown).flex_1().min_w(px(0.0)))
+        .child(
+            textarea(state, false, !shown, t("notes…"))
+                .flex_1()
+                .min_w(px(0.0)),
+        )
+        .child(actions)
 }

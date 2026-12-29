@@ -650,14 +650,26 @@ impl Input {
         search_panel: Option<AnyElement>,
         _: &Window,
     ) -> impl IntoElement {
-        v_flex().size_full().children(search_panel).child(
-            div().relative().flex_1().child(match input_state {
-                TextInputState::Editor(state) => BaseEditor::new(&state)
-                    .with_line_number_renderer(gutter_style)
-                    .into_any_element(),
-                state => state.into_any_element(),
-            }),
-        )
+        v_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .self_stretch()
+            .children(search_panel)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(match input_state {
+                        TextInputState::Editor(state) => BaseEditor::new(&state)
+                            .with_line_number_renderer(gutter_style)
+                            .into_any_element(),
+                        state => state.into_any_element(),
+                    }),
+            )
     }
 }
 

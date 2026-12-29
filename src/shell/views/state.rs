@@ -539,12 +539,10 @@ impl App {
             self.fields.insert(key, entity.clone());
             created.push((key, entity));
         }
-        let area_specs = [("entry_notes", "notes…"), ("drive_body", "notes…")];
+        let area_specs = ["entry_notes", "drive_body"];
         let mut areas = Vec::new();
-        for (key, placeholder) in area_specs {
-            let placeholder = i18n::t(placeholder);
-            let entity =
-                cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder.to_owned()));
+        for key in area_specs {
+            let entity = cx.new(|cx| TextareaState::new(window, cx));
             self.areas.insert(key, entity.clone());
             areas.push((key, entity));
         }
@@ -809,12 +807,6 @@ impl App {
             if let Some(field) = self.fields.get(key).cloned() {
                 let text = i18n::t(placeholder).to_owned();
                 field.update(cx, |state, cx| state.set_placeholder(text, window, cx));
-            }
-        }
-        for (key, placeholder) in [("entry_notes", "notes…"), ("drive_body", "notes…")] {
-            if let Some(area) = self.areas.get(key).cloned() {
-                let text = i18n::t(placeholder).to_owned();
-                area.update(cx, |state, cx| state.set_placeholder(text, window, cx));
             }
         }
     }
