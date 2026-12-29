@@ -703,12 +703,14 @@ pub(super) fn editor(
             })
             .when(!modal, |d| d.child(div().flex_1()))
             .child({
-                let export = ui::button(
+                let export = ui::icon_button(
                     "drive-export",
-                    t("Save to disk"),
-                    Some(Icon::Download),
-                    ui::Kind::Primary,
+                    Icon::Download,
+                    p.muted,
+                    16.0,
+                    28.0,
                     true,
+                    t("save to disk"),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::ExportFile {
                             id: id_export.clone(),
@@ -718,38 +720,29 @@ pub(super) fn editor(
                     }),
                 )
                 .debug_selector(|| "drive-export".to_owned());
-                let delete = ui::button(
+                let delete = ui::icon_button(
                     "drive-delete",
-                    t("Delete"),
-                    Some(Icon::Trash),
-                    ui::Kind::Secondary,
+                    Icon::Trash,
+                    p.error,
+                    16.0,
+                    28.0,
                     true,
+                    t("Delete entry"),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::Entry(id_del.clone()));
                         cx.notify();
                     }),
                 )
                 .debug_selector(|| "drive-delete".to_owned());
-                if compact {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .w_full()
-                        .pt(px(4.0))
-                        .child(export.w_full())
-                        .child(delete.w_full())
-                } else {
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .w_full()
-                        .pt(px(4.0))
-                        .child(delete)
-                        .child(export)
-                }
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .w_full()
+                    .pt(px(4.0))
+                    .child(export)
+                    .child(delete)
             })
             .into_any_element()
     } else {
@@ -802,28 +795,26 @@ pub(super) fn editor(
                 .min_h(px(220.0)),
             )
             .child({
-                let delete = ui::button(
+                let delete = ui::icon_button(
                     "drive-delete",
-                    t("Delete"),
-                    Some(Icon::Trash),
-                    ui::Kind::Secondary,
+                    Icon::Trash,
+                    p.error,
+                    16.0,
+                    28.0,
                     true,
+                    t("Delete entry"),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::Entry(del_id.clone()));
                         cx.notify();
                     }),
                 )
                 .debug_selector(|| "drive-delete".to_owned());
-                if compact {
-                    div().flex().w_full().pt(px(4.0)).child(delete.w_full())
-                } else {
-                    div()
-                        .flex()
-                        .justify_end()
-                        .w_full()
-                        .pt(px(4.0))
-                        .child(delete)
-                }
+                div()
+                    .flex()
+                    .justify_end()
+                    .w_full()
+                    .pt(px(4.0))
+                    .child(delete)
             })
             .into_any_element()
     };

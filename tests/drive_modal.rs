@@ -167,8 +167,8 @@ fn drive_file_modal_controls_fit_desktop_and_compact_windows(cx: &mut TestAppCon
     let delete = bounds(cx, "drive-delete");
     let export = bounds(cx, "drive-export");
     assert!(
-        delete.right() <= export.left() && (export.left() - delete.right()).as_f32() <= 12.0,
-        "the document actions sit together in the footer: {delete:?} {export:?}"
+        export.right() <= delete.left() && (delete.left() - export.right()).as_f32() <= 12.0,
+        "the document actions sit together in the footer: {export:?} {delete:?}"
     );
 
     open(cx, &app, "text1");
@@ -219,10 +219,11 @@ fn drive_file_modal_controls_fit_desktop_and_compact_windows(cx: &mut TestAppCon
     let export = bounds(cx, "drive-export");
     let delete = bounds(cx, "drive-delete");
     assert!(
-        export.size.width.as_f32() >= 300.0
+        export.size.width.as_f32() >= 44.0
             && (export.size.width.as_f32() - delete.size.width.as_f32()).abs() < 1.0
-            && delete.top() >= export.bottom(),
-        "compact document actions stack full width: {export:?} {delete:?}"
+            && export.right() <= delete.left()
+            && (delete.top() - export.top()).as_f32().abs() < 1.0,
+        "compact document actions share one row of touch-sized icon buttons: {export:?} {delete:?}"
     );
 
     open(cx, &app, "audio1");
