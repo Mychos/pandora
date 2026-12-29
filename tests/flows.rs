@@ -1390,3 +1390,45 @@ fn compact_brand_picker_fills_the_modal(cx: &mut TestAppContext) {
         "the next cell wraps to a new row"
     );
 }
+
+#[gpui::test]
+fn entry_modal_close_aligns_with_its_trailing_icons(cx: &mut TestAppContext) {
+    let _guard = SERIAL.lock().unwrap();
+    let _ = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+    cx.run_until_parked();
+    frame(cx);
+    let (path, vault) = box_with_login();
+    let creds = pandora_core::vault::store::Credentials::rekey("master-pass-123", None).unwrap();
+    app.update(cx, |app, cx| {
+        app.enter(creds, vault, path, cx);
+        let s = app.boxes.session.as_mut().unwrap();
+        s.view = pandora::entries::domain::View::Folders;
+        s.selected = Some("github".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    let panel = cx.debug_bounds("entry-modal-panel").expect("entry modal");
+    let close = cx.debug_bounds("entry-close").expect("entry close");
+    let copy = cx.debug_bounds("entry-user-copy").expect("copy username");
+    let icon = cx.debug_bounds("entry-icon").expect("entry icon");
+    assert!(
+        ((close.right() - copy.right()).as_f32() - 3.0).abs() < 0.5,
+        "the cross's strokes line up with the content edge: {close:?} vs {copy:?}"
+    );
+    assert!(
+        (icon.size.width.as_f32() - icon.size.height.as_f32()).abs() < 0.5,
+        "the entry icon box stays square: {icon:?}"
+    );
+    assert!(
+        (panel.right() - close.right()).as_f32() <= 20.0,
+        "the cross sits at the panel's right padding: {panel:?} {close:?}"
+    );
+}

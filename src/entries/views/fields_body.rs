@@ -107,10 +107,12 @@ pub(super) fn fields_body(
                 cx.notify();
             }),
         );
+        let shift = if ui::compact() { 0.0 } else { 7.0 };
         let actions = div()
             .flex()
             .items_center()
             .gap(px(4.0))
+            .mr(px(-shift))
             .child(copy)
             .child(reveal)
             .child(delete);

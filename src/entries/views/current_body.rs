@@ -27,6 +27,7 @@ pub(super) fn current_body(
     stack: bool,
 ) -> AnyElement {
     let p = theme::palette();
+    let shift = if ui::compact() { 0.0 } else { 7.0 };
     let rule_open = app
         .dropdown
         .as_ref()
@@ -105,7 +106,8 @@ pub(super) fn current_body(
                             this.copy_secret(&username_id, Secret::Username, cx)
                         }),
                     )
-                    .debug_selector(|| "entry-user-copy".to_owned()),
+                    .debug_selector(|| "entry-user-copy".to_owned())
+                    .mr(px(-shift)),
                 ),
         )
         .child(div().h(px(14.0)))
@@ -129,6 +131,7 @@ pub(super) fn current_body(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .mr(px(-shift))
                         .child(ui::icon_button(
                             format!("entry-pass-reveal-{id}"),
                             if pass_shown { Icon::EyeOff } else { Icon::Eye },
@@ -271,37 +274,38 @@ pub(super) fn current_body(
                                 .child(theme::combo_arrow()),
                         ),
                 )
-                .child(ui::icon_button(
-                    "entry-url-add",
-                    Icon::Plus,
-                    ACCENT,
-                    14.0,
-                    28.0,
-                    true,
-                    "Add URL",
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.boxes.session.as_mut()
-                            && let Some(it) = s.vault.logins.iter_mut().find(|l| l.id == url_id_add)
-                        {
-                            it.extra_urls.push(pandora_core::vault::matching::Uri {
-                                url: String::new(),
-                                rule: pandora_core::vault::matching::Rule::Domain,
-                            });
-                            s.mark_dirty();
-                        }
-                        cx.notify();
-                    }),
-                )),
+                .child(
+                    ui::icon_button(
+                        "entry-url-add",
+                        Icon::Plus,
+                        ACCENT,
+                        14.0,
+                        28.0,
+                        true,
+                        "Add URL",
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = this.boxes.session.as_mut()
+                                && let Some(it) =
+                                    s.vault.logins.iter_mut().find(|l| l.id == url_id_add)
+                            {
+                                it.extra_urls.push(pandora_core::vault::matching::Uri {
+                                    url: String::new(),
+                                    rule: pandora_core::vault::matching::Rule::Domain,
+                                });
+                                s.mark_dirty();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .mr(px(-shift)),
+                ),
         )
         .child(div().h(px(14.0)))
         .child(notes_area)
         .child(div().h(px(12.0)))
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .items_center()
-                .child(ui::icon_button(
+            div().flex().justify_end().items_center().child(
+                ui::icon_button(
                     format!("entry-delete-{id}"),
                     Icon::Trash,
                     p.error,
@@ -313,7 +317,9 @@ pub(super) fn current_body(
                         this.confirm = Some(crate::boxes::domain::Confirm::Entry(del_id.clone()));
                         cx.notify();
                     }),
-                )),
+                )
+                .mr(px(-shift)),
+            ),
         );
     body.into_any_element()
 }

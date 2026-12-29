@@ -33,7 +33,7 @@ pub(super) fn record_head(
         .id("entry-icon")
         .debug_selector(|| "entry-icon".to_owned())
         .relative()
-        .w(px(48.0))
+        .w(px(side))
         .h(px(side))
         .flex()
         .items_center()
@@ -66,7 +66,7 @@ pub(super) fn record_head(
         Icon::X,
         p.muted,
         15.0,
-        side,
+        ui::target(),
         true,
         t("close"),
         cx.listener(|this, _, _, cx| {
@@ -75,7 +75,9 @@ pub(super) fn record_head(
             }
             cx.notify();
         }),
-    );
+    )
+    .debug_selector(|| "entry-close".to_owned());
+    let close = if compact { close } else { close.mr(px(-10.0)) };
     let _ = id;
     let hidden = app.list_hidden;
     if compact {
