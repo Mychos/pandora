@@ -8,7 +8,6 @@ use zeroize::Zeroizing;
 
 use crate::boxes::domain::Tab;
 use crate::shell::views::state::{App, Pick};
-#[cfg(not(target_os = "android"))]
 use pandora_core::shared::i18n::t;
 use pandora_core::shared::i18n::tf;
 impl App {
