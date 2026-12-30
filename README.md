@@ -278,10 +278,10 @@ spent twice. Android's fill panel cannot do that: it may be started with no acti
 all, so the app leaves it a copy of the open box instead, dropped the moment the box
 locks.
 
-A v6 box is a 4 KiB immutable header, two alternating 4 KiB commit slots, 1 MiB
+A v7 box is a 16 KiB immutable header, two alternating 4 KiB commit slots, 1 MiB
 encrypted chunks and an encrypted compressed manifest. A save appends only new or
 edited chunks and the manifest, then commits one slot; unchanged data is not copied.
-v4 and v5 boxes still open and are lifted to v6 on the next save, and an older
+v4, v5 and v6 boxes still open and are lifted to v7 on the next save, and an older
 container is refused rather than migrated. Byte layout in
 [`AGENTS.md`](AGENTS.md#vault-format).
 
@@ -444,8 +444,8 @@ Releases — workflow, artifacts, the Android signing key, `act` — are in
 - Wayland lets no app sit above the others, so the window's pin is refused there and
   says so.
 - No video preview, no server-side sync, no plugin API.
-- The format is not frozen: this version writes v6 and still opens v4 and v5, and a
-  future version may add fields (they must be optional).
+- The format is not frozen: this version writes v7 and still opens v4, v5 and v6, and
+  a future version may add fields (they must be optional).
 - Android packages only `arm64-v8a`.
 
 ## License
