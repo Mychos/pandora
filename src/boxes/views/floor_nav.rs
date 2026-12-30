@@ -145,7 +145,7 @@ pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
             );
     } else {
         let can = crate::shell::views::can_back(app);
-        row = row.justify_end().child(
+        row = row.child(
             slot(
                 ElementId::Name("floor-back".into()),
                 gpui::Role::Button,
@@ -161,7 +161,7 @@ pub fn floor_nav(app: &mut App, cx: &mut Context<App>) -> AnyElement {
                     }
                 }),
             )
-            .w(px(44.0)),
+            .flex_1(),
         );
     }
 
