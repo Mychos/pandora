@@ -1,14 +1,18 @@
+use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::Context;
 use pandora_core::bridge::protocol::{Request, Response};
+use pandora_core::bridge::serve;
 use pandora_core::bridge::socket::Stream;
-use pandora_core::shared::i18n::t;
+use pandora_core::shared::i18n::{t, tf};
+use pandora_core::vault::store;
+use zeroize::Zeroizing;
 
 use crate::boxes::domain::StatusKind;
 use crate::bridge::domain::{APPROVAL, Bridge, Waiting};
 use crate::settings::domain as prefs;
-use crate::shell::views::state::{App, BridgeSave};
+use crate::shell::views::state::{App, BoxReply, BridgeSave, BridgeUnlock};
 impl App {
     pub fn forget_browser(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.prefs.browsers.len() {
@@ -89,6 +93,13 @@ impl App {
         request: Request,
         cx: &mut Context<Self>,
     ) -> bool {
+        let request = match request {
+            Request::Unlock { path, password } => {
+                self.bridge_unlock(stream, id, path, password);
+                return true;
+            }
+            other => other,
+        };
         let (response, save_path) = self.bridge_answer(request);
         if let Some(path) = save_path
             && !matches!(response, Response::Error { .. })
@@ -103,6 +114,76 @@ impl App {
             cx.notify();
         }
         saved
+    }
+
+    fn bridge_unlock(&mut self, stream: Stream, id: Option<u64>, path: String, password: String) {
+        if !self.prefs.unlock_from_browser {
+            Bridge::reply(
+                stream,
+                id,
+                &Response::Error {
+                    message: serve::UNLOCK_OFF.to_owned(),
+                },
+            );
+            return;
+        }
+        self.last_activity = Instant::now();
+        let path = PathBuf::from(path);
+        if let Some((name, count)) = self
+            .bridge_named(&path)
+            .map(|session| (session.vault.name.clone(), session.vault.logins.len()))
+        {
+            self.bridge.picked = Some(path);
+            Bridge::reply(stream, id, &Response::Unlocked { name, count });
+            return;
+        }
+        let key = prefs::box_key(&path.display().to_string());
+        let wait = self.prefs.wait(&key, prefs::now());
+        if wait > 0 {
+            let message = tf("too many attempts — wait {wait} s", &[("wait", &wait)]);
+            Bridge::reply(stream, id, &Response::Error { message });
+            return;
+        }
+        let job = self.bridge_job.wrapping_add(1);
+        self.bridge_job = job;
+        self.bridge_unlocks.push(BridgeUnlock {
+            job,
+            stream,
+            id,
+            path: path.clone(),
+            key,
+        });
+        let secret = Zeroizing::new(password);
+        let worker_path = path;
+        let tx = self.task_tx.clone();
+        self.pending_tasks = self.pending_tasks.saturating_add(1);
+        if std::thread::Builder::new()
+            .name("pandora-bridge-unlock".into())
+            .spawn(move || {
+                let key = pandora_core::shared::yubikey::Usb;
+                let factor =
+                    pandora_core::shared::yubikey::present().then_some(&key as &dyn store::Factor);
+                let result = store::open_with(&worker_path, &secret, None, factor);
+                let _ = tx.send(BoxReply::BridgeUnlocked { job, result });
+            })
+            .is_err()
+        {
+            self.pending_tasks = self.pending_tasks.saturating_sub(1);
+            if let Some(pending) = self
+                .bridge_unlocks
+                .iter()
+                .position(|pending| pending.job == job)
+                .map(|index| self.bridge_unlocks.remove(index))
+            {
+                Bridge::reply(
+                    pending.stream,
+                    pending.id,
+                    &Response::Error {
+                        message: "Opening a box is unavailable".to_owned(),
+                    },
+                );
+            }
+        }
     }
 
     fn queue_bridge_save(

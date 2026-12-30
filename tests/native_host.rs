@@ -103,6 +103,19 @@ fn the_extension_sees_sites_and_reveals_one_password() {
     vault.otps.push(otp);
     store::save(&path, &mut vault, &creds).unwrap();
     let path_str = path.to_string_lossy().into_owned();
+    let idle = dir.join("idle.pandora");
+    std::fs::write(&idle, b"not a box, only a recent path").unwrap();
+    std::fs::write(
+        dir.join("recent.json"),
+        json!({
+            "entries": [
+                { "path": path_str },
+                { "path": idle.to_string_lossy() }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
 
     let mut host = Host::spawned(&[], &env);
 
@@ -110,6 +123,16 @@ fn the_extension_sees_sites_and_reveals_one_password() {
     let reply = host.call(json!({ "_id": 1, "type": "entries" }));
     assert_eq!(reply["type"], "error");
     assert_eq!(reply["_id"], 1);
+    let reply = host.call(json!({ "_id": 18, "type": "status" }));
+    assert_eq!(reply["unlockable"], true);
+
+    // The recents are offered as closed boxes; opening one marks it open.
+    let reply = host.call(json!({ "_id": 19, "type": "list_boxes" }));
+    assert_eq!(reply["type"], "boxes");
+    let boxes = reply["boxes"].as_array().unwrap();
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes.iter().all(|entry| entry["open"] == false));
+    assert!(reply.get("picked").is_none());
 
     // A wrong password is refused, a right one unlocks.
     let reply =
@@ -122,6 +145,25 @@ fn the_extension_sees_sites_and_reveals_one_password() {
         reply["count"], 2,
         "the extension counts the logins it can see"
     );
+    let reply = host.call(json!({ "_id": 20, "type": "list_boxes" }));
+    let boxes = reply["boxes"].as_array().unwrap();
+    let opened = boxes
+        .iter()
+        .find(|entry| entry["path"] == path_str)
+        .unwrap();
+    let still_closed = boxes
+        .iter()
+        .find(|entry| entry["path"] == idle.to_string_lossy().as_ref())
+        .unwrap();
+    assert_eq!(opened["open"], true);
+    assert_eq!(still_closed["open"], false);
+    assert_eq!(reply["picked"], path_str);
+    let reply = host.call(json!({
+        "_id": 21, "type": "select", "path": idle.to_string_lossy()
+    }));
+    assert_eq!(reply["type"], "error");
+    let reply = host.call(json!({ "_id": 22, "type": "select", "path": path_str }));
+    assert_eq!(reply["type"], "ok");
 
     // The first version of the extension sent only `host`; it still answers.
     let reply = host.call(json!({ "_id": 4, "type": "match", "host": "gist.github.com" }));
@@ -216,11 +258,19 @@ fn the_extension_sees_sites_and_reveals_one_password() {
     let reply = host.call(json!({ "_id": 18, "type": "code", "id": "no such seed" }));
     assert_eq!(reply["type"], "error");
 
-    // Lock drops it again.
+    // Lock drops it again, and the recent goes back to being closed.
     let reply = host.call(json!({ "_id": 14, "type": "lock" }));
     assert_eq!(reply["type"], "ok");
     let reply = host.call(json!({ "_id": 15, "type": "entries" }));
     assert_eq!(reply["type"], "error");
+    let reply = host.call(json!({ "_id": 23, "type": "list_boxes" }));
+    assert!(
+        reply["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["open"] == false)
+    );
 
     drop(host);
     let _ = std::fs::remove_file(path);
@@ -233,12 +283,12 @@ fn the_extension_sees_sites_and_reveals_one_password() {
 ///
 /// The stand-in for the app here is deliberately not the app — it is a socket plus the
 /// shared reader — because what is under test is the host's half of the bridge: that
-/// it relays, that it carries the browser's word about the caller, and that the
-/// requests which are *ours* never leave.
+/// it relays reads and opens alike, and that it carries the browser's word about the
+/// caller.
 #[cfg(unix)]
 #[test]
 fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
-    use pandora_core::bridge::protocol;
+    use pandora_core::bridge::protocol::{self, Request, Response};
     use pandora_core::bridge::serve::{self, Peer};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
@@ -262,12 +312,17 @@ fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
     let listener = UnixListener::bind(&socket).unwrap();
     let (seen_tx, seen_rx) = mpsc::channel();
     let app = std::thread::spawn(move || {
-        for stream in listener.incoming().take(2) {
+        for stream in listener.incoming().take(3) {
             let mut stream = stream.unwrap();
             let bytes = protocol::read(&mut stream).unwrap().unwrap();
             let envelope = protocol::parse(&bytes);
             seen_tx.send(envelope.caller.clone()).unwrap();
-            let reply = serve::read(&envelope.request.unwrap(), Peer::Open(&vault)).unwrap();
+            let reply = match envelope.request.unwrap() {
+                Request::Unlock { .. } => Response::Error {
+                    message: "the app opens boxes".to_owned(),
+                },
+                request => serve::read(&request, Peer::Open(&vault)).unwrap(),
+            };
             protocol::reply(&mut stream, envelope.id, &reply).unwrap();
         }
     });
@@ -291,17 +346,16 @@ fn the_host_hands_the_request_to_the_app_when_it_is_listening() {
     assert_eq!(reply["unlocked"], true);
     assert_eq!(reply["name"], "Relayed");
 
-    // Opening a box is the host's own, so it stays here. It is also off by default
-    // now, which is what the message says.
+    // Opening a box goes to the app too while it is listening: it owns the box.
     let reply = host.call(json!({
         "_id": 3, "type": "unlock",
         "path": boxed.to_string_lossy(), "password": "wrong"
     }));
     assert_eq!(reply["type"], "error");
-    assert_eq!(reply["message"], "Unlock this box in the Pandora app");
+    assert_eq!(reply["message"], "the app opens boxes");
 
     let seen: Vec<_> = seen_rx.try_iter().collect();
-    assert_eq!(seen.len(), 2, "unlock is ours and must never leave");
+    assert_eq!(seen.len(), 3, "reads and opens both leave for the app");
     assert_eq!(
         seen[0].as_deref(),
         Some("chrome-extension://faked/"),

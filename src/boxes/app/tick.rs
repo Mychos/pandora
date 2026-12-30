@@ -5,7 +5,7 @@ use gpui::Context;
 
 use crate::boxes::domain::{Screen, StatusKind, Tab};
 use crate::settings::domain as prefs;
-use crate::shell::views::state::{App, GithubReply, Pick};
+use crate::shell::views::state::{App, GithubReply, Pick, RecentsJob};
 use pandora_core::shared::i18n::{t, tf};
 use pandora_core::vault::model::now_secs;
 pub(super) const AUTOSAVE: Duration = Duration::from_secs(1);
@@ -689,6 +689,58 @@ impl App {
                 }
                 Err(error) => self.fail(error),
             },
+            BoxReply::BridgeUnlocked { job, result } => {
+                let Some(pending) = self
+                    .bridge_unlocks
+                    .iter()
+                    .position(|pending| pending.job == job)
+                    .map(|index| self.bridge_unlocks.remove(index))
+                else {
+                    return;
+                };
+                match result {
+                    Ok((creds, vault)) => {
+                        if !self.bridge_is_open(&pending.path) {
+                            self.enter_with_key(
+                                creds,
+                                vault,
+                                pending.path.clone(),
+                                pending.key.clone(),
+                                cx,
+                            );
+                        }
+                        let open = self.bridge_named(&pending.path).map(|session| {
+                            (session.vault.name.clone(), session.vault.logins.len())
+                        });
+                        if let Some((name, count)) = open {
+                            self.bridge.picked = Some(pending.path.clone());
+                            if self.prefs.opened(&pending.key) {
+                                prefs::save_async(&self.prefs);
+                            }
+                            let _ = self.recents_tx.send(RecentsJob::Remember(pending.path));
+                            self.last_activity = Instant::now();
+                            crate::bridge::domain::Bridge::reply(
+                                pending.stream,
+                                pending.id,
+                                &pandora_core::bridge::protocol::Response::Unlocked { name, count },
+                            );
+                        } else {
+                            crate::bridge::domain::Bridge::reply(
+                                pending.stream,
+                                pending.id,
+                                &pandora_core::bridge::protocol::Response::Error {
+                                    message: "That box could not be opened".to_owned(),
+                                },
+                            );
+                        }
+                    }
+                    Err(message) => crate::bridge::domain::Bridge::reply(
+                        pending.stream,
+                        pending.id,
+                        &pandora_core::bridge::protocol::Response::Error { message },
+                    ),
+                }
+            }
             BoxReply::Recovery { path, result } => {
                 self.recovery_busy = false;
                 match result {

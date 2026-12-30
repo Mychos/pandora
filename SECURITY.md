@@ -115,13 +115,16 @@ KeePassXC. The approval modal stops a browser you did not mean to let in, not a
 process that already runs as you.
 
 `Prefs::unlock_from_browser`, off by default, is the only thing that lets the
-extension open a box on its own. Turning it on means the master password can be
-typed into a browser window; the setting says so.
+extension open a box itself. When the app is listening, `unlock` is relayed to it and
+the app opens the recent box on a worker thread, keeping it the only writer; with the
+app closed the native host opens the box directly. Turning it on means the master
+password can be typed into a browser window; the setting says so.
 
 Starting the app is not that. `launch` needs no permission and grants none: it spawns
-the Pandora binary when nothing is listening, and the box is still opened by hand in
-the window. The most a hostile caller gets from it is a window it could have opened
-with `xdg-open`, and a `status` that says nothing until the user unlocks.
+the Pandora binary when nothing is listening, and with unlocking off the box is still
+opened by hand in the window. The most a hostile caller gets from it is a window it
+could have opened with `xdg-open`, and a `status` that says nothing until the user
+unlocks.
 
 A flatpak browser is the one exception to "no permission": its host runs inside the
 sandbox and the app is outside it, so `launch` goes through `flatpak-spawn --host`,

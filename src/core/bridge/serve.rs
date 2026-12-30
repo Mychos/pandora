@@ -10,12 +10,15 @@ use zeroize::Zeroizing;
 /// The box behind a request; `Locked` is the absence of one, not an error.
 #[derive(Clone, Copy)]
 pub enum Peer<'a> {
-    /// The host can open a box, the app cannot: that is its window's job.
+    /// `unlockable` is true only when the user allowed a browser to open a box.
     Locked {
         unlockable: bool,
     },
     Open(&'a Vault),
 }
+
+/// The sentence both peers answer when browser unlocking is off.
+pub const UNLOCK_OFF: &str = "Unlock this box in the Pandora app";
 
 /// Answer a request both peers answer the same way, or `None` for the caller's own.
 pub fn read(request: &Request, peer: Peer<'_>) -> Option<Response> {

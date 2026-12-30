@@ -363,7 +363,7 @@ password field, by construction). `host/` is a driver like `app`: it composes `v
 `vault.logins` and nothing else: `serve::entries`, `serve::matches` and `serve::reveal`,
 plus the host's own create/update, never look at a note or a code.
 
-**Any open box, not just the one on screen.** The app answers the browser from the box
+**Any box, not just the one on screen.** The app answers the browser from the boxes
 it has open, and it may have several: `ListBoxes` names them (`Boxes::open`, the one on
 screen first, a parked tab still knowing its own name) and `Select` says which one to
 read from, kept in `Bridge::picked`. A pick whose tab closed falls back to the box on
@@ -371,7 +371,9 @@ screen, so a request is never answered by a box the panel does not name. A page'
 listing (`Entries`, `Match`) is not one box's: `Boxes::scan` decrypts every parked tab
 for the look and parks it again, and each `Candidate` carries `box_path`/`box_name`, so
 the panel can say which box a row came from and hand the path back with `reveal` or
-`update`. The host never has more than one, so it sends neither.
+`update`. `ListBoxes` also carries the recents as closed (`open: false`) when
+`unlock_from_browser` is on, so the popup can open one. With no app listening the host
+keeps a session per box it opened and answers `Select` and `box_path` the same way.
 
 **Matching** is `vault/matching.rs`, shared by `host/` and the passwords pane. `parse`
 reduces any host or URL to a `Site` (canonical host + registrable domain via the Public
@@ -402,23 +404,24 @@ mount and never saw this.
 The browser names the caller: Chromium puts the extension origin in the host's `argv[1]`,
 Firefox the add-on id in `argv[2]`, and the host passes it along as `caller` because the
 app cannot see the browser's process table. A caller the user has not approved waits on a
-modal, remembered in `Prefs::browsers`, and gives up after 30 s. Two requests never
-leave the host: `unlock`, because opening a box is the window's job, and `launch`, which
-is only `host::launch` starting the app when nothing is listening so the panel that asked
-can wait on `status` instead of sending the user to another window and making them click
-again. `list_boxes` is relayed when the app is listening — the boxes a browser may read
-are the ones the app has open — and only falls back to the recents when nothing answers.
+modal, remembered in `Prefs::browsers`, and gives up after 30 s. `launch` never leaves
+the host: it is only `host::launch` starting the app when nothing is listening so the
+panel that asked can wait on `status` instead of sending the user to another window
+and making them click again. `unlock` is relayed while the app is listening — the app
+opens the box on a worker thread, parks or enters it, marks it picked, and so stays
+**the only writer** — and falls back to the host when nothing answers.
 `Prefs::unlock_from_browser`, off by default, is the only thing that lets a browser open
-a box itself. Reads are answered by `bridge::serve`, shared by both peers; writes change the
-app's live session and mark it dirty, so **the app is the only writer** and there is no
-mtime conflict to detect. The channel is protected by being user-private — the socket
+a box itself; `list_boxes` names open boxes and, with that setting on, recents marked
+closed. Reads are answered by `bridge::serve`, shared by both peers; writes change the
+app's live session and mark it dirty, so there is no mtime conflict to detect. The channel is protected by being user-private — the socket
 by its mode and directory, the pipe by `PIPE_REJECT_REMOTE_CLIENTS` and the creator's
 DACL — not by the modal: same-user malware can claim any caller id, exactly as it can
 against KeePassXC.
 With no app listening the host starts one (`host/launch.rs`: `PANDORA_APP`, then the
-binary next to its own, then `PATH`) and answers nothing else, which is what
-`tests/native_host.rs` pins down: the extension's `status` stays locked until the user
-opens a box in the window that just came up. Inside a flatpak the app is on the other
+binary next to its own, then `PATH`) and answers nothing else unless
+`unlock_from_browser` is on, in which case the popup can open a recent box itself. That
+is what `tests/native_host.rs` pins down: the extension's `status` stays locked until
+the user opens a box in the window that just came up, or opens one from the popup. Inside a flatpak the app is on the other
 side of the sandbox, so that same module goes through `flatpak-spawn --host` — which is
 why the Zen override carries `PANDORA_APP` (a host-side path) and the
 `org.freedesktop.Flatpak` talk name, and why that grant is described as what it is in

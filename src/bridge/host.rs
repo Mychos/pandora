@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 
 use crate::settings::domain as prefs;
 
-const UNLOCK_OFF: &str = "Unlock this box in the Pandora app";
 const APP_NAME: &str = if cfg!(windows) {
     "pandora.exe"
 } else {
@@ -128,13 +127,112 @@ impl Session {
     }
 }
 
+#[derive(Default)]
+pub struct Open {
+    sessions: Vec<Session>,
+    picked: Option<PathBuf>,
+}
+
+impl Open {
+    fn index(&self, path: &Path) -> Option<usize> {
+        self.sessions
+            .iter()
+            .position(|session| session.path == path)
+    }
+
+    fn picked_index(&self) -> Option<usize> {
+        self.picked
+            .as_deref()
+            .and_then(|path| self.index(path))
+            .or_else(|| (!self.sessions.is_empty()).then_some(0))
+    }
+
+    fn chosen_index(&self, named: Option<&str>) -> Option<usize> {
+        named
+            .and_then(|path| self.index(Path::new(path)))
+            .or_else(|| self.picked_index())
+    }
+
+    fn chosen(&self, named: Option<&str>) -> Option<&Session> {
+        self.chosen_index(named)
+            .and_then(|index| self.sessions.get(index))
+    }
+
+    fn chosen_mut(&mut self, named: Option<&str>) -> Option<&mut Session> {
+        self.chosen_index(named)
+            .and_then(|index| self.sessions.get_mut(index))
+    }
+
+    fn picked(&self) -> Option<&Session> {
+        self.picked_index()
+            .and_then(|index| self.sessions.get(index))
+    }
+
+    fn picked_path(&self) -> Option<&Path> {
+        self.picked_index()
+            .map(|index| self.sessions[index].path.as_path())
+    }
+
+    fn put(&mut self, session: Session) {
+        let path = session.path.clone();
+        if let Some(index) = self.index(&path) {
+            self.sessions[index] = session;
+        } else {
+            self.sessions.push(session);
+        }
+        self.picked = Some(path);
+    }
+
+    fn boxes(&self, prefs: &prefs::Prefs) -> Vec<BoxInfo> {
+        let mut boxes: Vec<BoxInfo> = self
+            .sessions
+            .iter()
+            .map(|session| BoxInfo {
+                path: session.path.display().to_string(),
+                name: session.name().to_owned(),
+                open: true,
+            })
+            .collect();
+        if prefs.unlock_from_browser {
+            for recent in crate::auth::domain::load() {
+                if self.index(&recent.path).is_none() {
+                    boxes.push(BoxInfo {
+                        path: recent.path.display().to_string(),
+                        name: recent.label(),
+                        open: false,
+                    });
+                }
+            }
+        }
+        boxes
+    }
+
+    fn candidates(&self, page: Option<&str>) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for session in &self.sessions {
+            let path = session.path.display().to_string();
+            let name = session.name().to_owned();
+            let found = match page {
+                Some(page) => serve::matches(session.vault(), page),
+                None => serve::entries(session.vault()),
+            };
+            out.extend(found.into_iter().map(|entry| Candidate {
+                box_path: Some(path.clone()),
+                box_name: Some(name.clone()),
+                ..entry
+            }));
+        }
+        out
+    }
+}
+
 pub fn run() -> std::io::Result<()> {
     if let Some(dir) = std::env::var_os("PANDORA_DATA_DIR").filter(|dir| !dir.is_empty()) {
         store::set_data_dir(PathBuf::from(dir));
     }
     let mut input = BufReader::new(std::io::stdin().lock());
     let mut output = BufWriter::new(std::io::stdout().lock());
-    let mut current: Option<Session> = None;
+    let mut open = Open::default();
     let caller = caller();
 
     while let Some(bytes) = protocol::read(&mut input)? {
@@ -143,7 +241,7 @@ pub fn run() -> std::io::Result<()> {
         let response = match relay(&bytes, &envelope, &caller) {
             Some(response) => response,
             None => match envelope.request {
-                Ok(request) => handle(&mut current, request, &prefs),
+                Ok(request) => handle(&mut open, request, &prefs),
                 Err(message) => Response::Error { message },
             },
         };
@@ -168,7 +266,7 @@ fn relay(bytes: &[u8], envelope: &Envelope, caller: &str) -> Option<Response> {
     let Ok(request) = &envelope.request else {
         return None;
     };
-    if matches!(request, Request::Unlock { .. } | Request::Launch) {
+    if matches!(request, Request::Launch) {
         return None;
     }
     let mut stream = socket::connect().ok()?;
@@ -218,48 +316,102 @@ fn relay(bytes: &[u8], envelope: &Envelope, caller: &str) -> Option<Response> {
     }
 }
 
-pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Prefs) -> Response {
+pub fn handle(open: &mut Open, request: Request, prefs: &prefs::Prefs) -> Response {
     match request {
         Request::Launch => launch_app(),
-        Request::ListBoxes | Request::Unlock { .. } if !prefs.unlock_from_browser => {
+        Request::Unlock { .. } if !prefs.unlock_from_browser => Response::Error {
+            message: serve::UNLOCK_OFF.to_owned(),
+        },
+        Request::ListBoxes if !prefs.unlock_from_browser && open.sessions.is_empty() => {
             Response::Error {
-                message: UNLOCK_OFF.to_owned(),
+                message: serve::UNLOCK_OFF.to_owned(),
             }
         }
         Request::ListBoxes => Response::Boxes {
-            boxes: crate::auth::domain::load()
-                .into_iter()
-                .map(|recent| BoxInfo {
-                    path: recent.path.to_string_lossy().into_owned(),
-                    name: recent.label(),
-                })
-                .collect(),
-            picked: None,
+            boxes: open.boxes(prefs),
+            picked: open.picked_path().map(|path| path.display().to_string()),
         },
+        Request::Select { path } => {
+            let path = PathBuf::from(path);
+            if open.index(&path).is_some() {
+                open.picked = Some(path);
+                Response::Ok
+            } else {
+                Response::Error {
+                    message: "That box is not open".to_owned(),
+                }
+            }
+        }
         Request::Unlock { path, password } => {
+            let path = PathBuf::from(path);
+            if let Some(index) = open.index(&path) {
+                open.picked = Some(path);
+                let session = &open.sessions[index];
+                return Response::Unlocked {
+                    name: session.name().to_owned(),
+                    count: session.count(),
+                };
+            }
+            let key = prefs::box_key(&path.display().to_string());
+            let wait = prefs.wait(&key, prefs::now());
+            if wait > 0 {
+                return Response::Error {
+                    message: format!("Too many attempts — wait {wait} s"),
+                };
+            }
             let password = Zeroizing::new(password);
-            match Session::unlock(PathBuf::from(path), &password) {
+            match Session::unlock(path.clone(), &password) {
                 Ok(session) => {
                     let response = Response::Unlocked {
                         name: session.name().to_owned(),
                         count: session.count(),
                     };
-                    *current = Some(session);
+                    let _ = crate::auth::domain::remember(&path, None);
+                    open.put(session);
                     response
                 }
                 Err(message) => Response::Error { message },
             }
         }
         Request::Lock => {
-            *current = None;
+            open.sessions.clear();
+            open.picked = None;
             Response::Ok
         }
+        Request::Entries => {
+            if open.sessions.is_empty() {
+                serve::locked()
+            } else {
+                Response::Entries {
+                    entries: open.candidates(None),
+                }
+            }
+        }
+        Request::Match { host, url } => {
+            if open.sessions.is_empty() {
+                serve::locked()
+            } else {
+                let page = url.as_deref().or(host.as_deref()).unwrap_or_default();
+                Response::Entries {
+                    entries: open.candidates(Some(page)),
+                }
+            }
+        }
+        Request::Reveal { id, box_path } => match open.chosen(box_path.as_deref()) {
+            Some(session) => match serve::reveal(session.vault(), &id) {
+                Some((username, password)) => Response::Secret { username, password },
+                None => Response::Error {
+                    message: "No such entry".to_owned(),
+                },
+            },
+            None => serve::locked(),
+        },
         Request::Create {
             name,
             username,
             password,
             url,
-        } => match current {
+        } => match open.chosen_mut(None) {
             Some(session) => {
                 let secret = Zeroizing::new(password);
                 match session.create(name, username, &secret, url) {
@@ -273,8 +425,8 @@ pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Pr
             id,
             username,
             password,
-            ..
-        } => match current {
+            box_path,
+        } => match open.chosen_mut(box_path.as_deref()) {
             Some(session) => {
                 let secret = password.map(Zeroizing::new);
                 match session.update(&id, username, secret.as_deref().map(|s| s.as_str())) {
@@ -284,7 +436,7 @@ pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Pr
             }
             None => serve::locked(),
         },
-        Request::PasskeyCreate { rp_id, user_name } => match current {
+        Request::PasskeyCreate { rp_id, user_name } => match open.chosen_mut(None) {
             Some(session) => session.passkey_create(&rp_id, &user_name),
             None => serve::locked(),
         },
@@ -293,7 +445,7 @@ pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Pr
             credential_id,
             challenge,
             client_data,
-        } => match current {
+        } => match open.chosen_mut(None) {
             Some(session) => {
                 let (Ok(id), Ok(data)) = (
                     pandora_core::vault::codec::decode(&credential_id),
@@ -324,7 +476,7 @@ pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Pr
                 password: crate::generator::domain::generate(&recipe).to_string(),
             }
         }
-        Request::Refresh => match current {
+        Request::Refresh => match open.chosen_mut(None) {
             Some(session) => match session.refresh() {
                 Ok(()) => Response::Unlocked {
                     name: session.name().to_owned(),
@@ -335,7 +487,7 @@ pub fn handle(current: &mut Option<Session>, request: Request, prefs: &prefs::Pr
             None => serve::locked(),
         },
         other => {
-            let peer = match current.as_ref() {
+            let peer = match open.picked() {
                 Some(session) => Peer::Open(session.vault()),
                 None => Peer::Locked {
                     unlockable: prefs.unlock_from_browser,
@@ -444,7 +596,7 @@ mod tests {
         store::save(&path, &mut vault, &creds).unwrap();
 
         let prefs = prefs::Prefs::default();
-        let mut current = None;
+        let mut current = Open::default();
         let answer = handle(
             &mut current,
             Request::Unlock {
@@ -454,7 +606,7 @@ mod tests {
             &prefs,
         );
         assert!(matches!(answer, Response::Error { .. }));
-        assert!(current.is_none());
+        assert!(current.sessions.is_empty());
 
         let prefs = prefs::Prefs {
             unlock_from_browser: true,
@@ -509,7 +661,7 @@ mod tests {
             handle(&mut current, Request::Lock, &prefs),
             Response::Ok
         ));
-        assert!(current.is_none());
+        assert!(current.sessions.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

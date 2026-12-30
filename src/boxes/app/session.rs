@@ -43,6 +43,7 @@ impl App {
         self.find_rx = None;
         self.disk_rx = None;
         self.bridge.picked = None;
+        self.bridge_unlocks.clear();
         self.audio = None;
         self.audio_loading = None;
         self.audio_rx = None;

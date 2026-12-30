@@ -83,7 +83,7 @@ pub fn parse(bytes: &[u8]) -> Envelope {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    /// The boxes the app has open, and which one the browser is reading from.
+    /// The boxes the browser may read or open, and which one it is reading from.
     ListBoxes,
     /// Read from another open box: a page does not know which box holds what, so
     /// the browser says which one it means before it asks.
@@ -168,10 +168,14 @@ pub enum Request {
     Refresh,
 }
 
+/// A box the browser may choose: `open` boxes are read from right now, while a
+/// closed one is a recent whose path can be handed to `Unlock`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BoxInfo {
     pub path: String,
     pub name: String,
+    #[serde(default)]
+    pub open: bool,
 }
 
 /// An entry as the extension may see it: no password field exists here, and `uri` is

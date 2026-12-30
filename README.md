@@ -271,9 +271,10 @@ phone's fill panel ──▶ the app's copy of the open box (no socket, no secon
 ```
 
 The app holds the key while a box is unlocked. The browser asks a small native host,
-which relays to the app — or opens the box itself, if you allowed that in Settings →
-Browser. With the app closed the host starts it and the panel waits for a box, so the
-click never has to be spent twice. Android's fill panel cannot do that: it may be started with no activity at
+which relays to the app — including opening a box from the recents list — or opens the
+box itself, if you allowed that in Settings → Browser. With unlocking off and the app
+closed the host starts it and the panel waits for a box, so the click never has to be
+spent twice. Android's fill panel cannot do that: it may be started with no activity at
 all, so the app leaves it a copy of the open box instead, dropped the moment the box
 locks.
 

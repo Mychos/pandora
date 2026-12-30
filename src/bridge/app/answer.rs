@@ -16,12 +16,16 @@ impl App {
             .collect()
     }
 
-    pub(super) fn bridge_is_open(&self, path: &Path) -> bool {
+    pub(crate) fn bridge_is_open(&self, path: &Path) -> bool {
+        self.bridge_named(path).is_some()
+    }
+
+    pub(crate) fn bridge_named(&self, path: &Path) -> Option<&Session> {
         self.boxes
             .session
             .iter()
             .chain(self.boxes.tabs.iter())
-            .any(|s| s.path == path)
+            .find(|s| s.path == path)
     }
 
     pub(super) fn bridge_pick(&mut self, path: Option<&Path>) -> Option<&mut Session> {
@@ -61,15 +65,26 @@ impl App {
     pub(super) fn bridge_answer(&mut self, request: Request) -> (Response, Option<PathBuf>) {
         match request {
             Request::ListBoxes => {
-                let boxes = self
-                    .bridge_boxes()
-                    .into_iter()
+                let open = self.bridge_boxes();
+                let mut boxes: Vec<BoxInfo> = open
+                    .iter()
                     .map(|(path, name)| BoxInfo {
                         path: path.display().to_string(),
-                        name,
+                        name: name.clone(),
+                        open: true,
                     })
                     .collect();
-                let open = self.bridge_boxes();
+                if self.prefs.unlock_from_browser {
+                    for recent in &self.recents {
+                        if !open.iter().any(|(path, _)| path == &recent.path) {
+                            boxes.push(BoxInfo {
+                                path: recent.path.display().to_string(),
+                                name: recent.label(),
+                                open: false,
+                            });
+                        }
+                    }
+                }
                 let picked = self
                     .bridge
                     .picked
@@ -285,7 +300,9 @@ impl App {
             other => {
                 let peer = match self.bridge_pick(target.as_deref()) {
                     Some(session) => Peer::Open(&session.vault),
-                    None => Peer::Locked { unlockable: false },
+                    None => Peer::Locked {
+                        unlockable: self.prefs.unlock_from_browser,
+                    },
                 };
                 (
                     serve::read(&other, peer).unwrap_or_else(|| Response::Error {

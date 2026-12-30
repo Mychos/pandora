@@ -212,6 +212,8 @@ pub struct App {
     pub pending_tasks: usize,
     pub bridge: crate::bridge::domain::Bridge,
     pub bridge_saves: Vec<BridgeSave>,
+    pub bridge_unlocks: Vec<BridgeUnlock>,
+    pub bridge_job: u64,
     pub row_menu: Option<RowMenu>,
     pub drop_after: bool,
     pub drop_into: bool,
@@ -286,6 +288,14 @@ pub struct BridgeSave {
     pub stream: pandora_core::bridge::socket::Stream,
     pub id: Option<u64>,
     pub response: pandora_core::bridge::protocol::Response,
+}
+
+pub struct BridgeUnlock {
+    pub job: u64,
+    pub stream: pandora_core::bridge::socket::Stream,
+    pub id: Option<u64>,
+    pub path: PathBuf,
+    pub key: String,
 }
 
 pub struct MergeDone {
@@ -370,6 +380,10 @@ pub enum BoxReply {
     },
     Merged {
         result: Result<MergeDone, String>,
+    },
+    BridgeUnlocked {
+        job: u64,
+        result: Result<(Credentials, Vault), String>,
     },
 }
 
@@ -606,6 +620,8 @@ impl App {
             pending_tasks: 0,
             bridge: crate::bridge::domain::Bridge::start(),
             bridge_saves: Vec::new(),
+            bridge_unlocks: Vec::new(),
+            bridge_job: 0,
             row_menu: None,
             drop_after: false,
             drop_into: false,
