@@ -88,20 +88,34 @@ pub fn editor(
     };
 
     if modal {
-        let key = match panel {
-            EntryPanel::Current => "entry-current-scroll",
-            EntryPanel::Fields => "entry-fields-scroll",
-            EntryPanel::Typing => "entry-typing-scroll",
+        let body = if compact {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(header)
+                .child(div().h(px(8.0)))
+                .child(tabs)
+                .child(div().h(px(12.0)))
+                .child(content)
+                .into_any_element()
+        } else {
+            let key = match panel {
+                EntryPanel::Current => "entry-current-scroll",
+                EntryPanel::Fields => "entry-fields-scroll",
+                EntryPanel::Typing => "entry-typing-scroll",
+            };
+            let scroll_handle = ui::scroll_handle(key, window, cx);
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .h(px(ui::editor_height(window, false)))
+                .child(div().flex_none().child(header))
+                .child(div().flex_none().py(px(10.0)).child(tabs))
+                .child(ui::editor_scroll(key, scroll_handle, content, window, cx))
+                .into_any_element()
         };
-        let gutter = if compact { ui::SCROLL_SPACE } else { 0.0 };
-        let body = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .h(px(ui::editor_height(window, false)))
-            .child(div().flex_none().pr(px(gutter)).child(header))
-            .child(div().flex_none().py(px(10.0)).pr(px(gutter)).child(tabs))
-            .child(ui::editor_scroll(key, content, window, cx));
         ui::overlay(
             "entry-modal",
             record_name,

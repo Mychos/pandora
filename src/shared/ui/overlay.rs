@@ -38,13 +38,12 @@ pub fn editor_height(window: &Window, drive: bool) -> f32 {
 
 pub fn editor_scroll<T: 'static>(
     key: &'static str,
+    handle: gpui::ScrollHandle,
     content: AnyElement,
     window: &mut Window,
     cx: &mut gpui::Context<T>,
 ) -> gpui::Div {
-    let handle = super::scroll_handle(key, window, cx);
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
-    let gutter = if compact { super::SCROLL_SPACE } else { 0.0 };
     let inset = if compact { 0.0 } else { -super::SCROLL_SPACE };
     div()
         .relative()
@@ -57,7 +56,6 @@ pub fn editor_scroll<T: 'static>(
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&handle)
-                .pr(px(gutter))
                 .child(
                     div()
                         .w_full()
