@@ -11,7 +11,7 @@ members = ["src/core"]
 exclude = ["vendor", "vendor/gpui-mobile", "fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 
 [lib]
 crate-type = ["lib", "cdylib"]
