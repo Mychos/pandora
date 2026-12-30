@@ -12,14 +12,7 @@ pub(crate) fn recents(app: &mut App, window: &mut Window, cx: &mut Context<App>)
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
     let p = theme::palette();
     let scroll_handle = ui::scroll_handle("sources-recents-scroll", window, cx);
-    let overflows = scroll_handle.max_offset().y.as_f32() > 0.5;
-    let list_handle = scroll_handle.clone();
-    let view = cx.entity_id();
-    cx.defer(move |cx| {
-        if (list_handle.max_offset().y.as_f32() > 0.5) != overflows {
-            cx.notify(view);
-        }
-    });
+    let gutter = ui::gutter(&scroll_handle, cx);
     let state = app.fields["recent_search"].clone();
     let q = Query::new(&app.auth.recent_search);
     let rows: Vec<_> = app
@@ -132,7 +125,7 @@ pub(crate) fn recents(app: &mut App, window: &mut Window, cx: &mut Context<App>)
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&scroll_handle)
-                        .pr(px(if overflows { ui::SCROLL_SPACE } else { 0.0 }))
+                        .pr(px(gutter))
                         .child(div().w_full().child(list)),
                 )
                 .child(ui::scroll_fade(&scroll_handle, p.panel))

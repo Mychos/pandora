@@ -34,6 +34,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
     }
 
     let tree_handle = ui::scroll_handle("drive-tree-scroll", window, cx);
+    let tree_gutter = ui::gutter(&tree_handle, cx);
     let tree_panel = div()
         .w(px(app.drive_width))
         .h_full()
@@ -55,7 +56,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&tree_handle)
-                        .pr(px(ui::SCROLL_SPACE))
+                        .pr(px(tree_gutter))
                         .child(div().w_full().pt(px(6.0)).child(tree_view(
                             app,
                             window,

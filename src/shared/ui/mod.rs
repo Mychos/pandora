@@ -38,7 +38,7 @@ pub use responsive::{
     compact, glyph, grow, grow_target, set_width, target, width as viewport_width,
 };
 pub(crate) use scroll::visible_window;
-pub use scroll::{SCROLL_SPACE, page_rail, scroll_handle, scrollbar};
+pub use scroll::{SCROLL_SPACE, gutter, page_rail, scroll_handle, scrollbar};
 pub use scroll_fade::scroll_fade;
 pub use search_box::search_box;
 pub use size::size_human;

@@ -86,8 +86,22 @@ fn measure(handle: &gpui::ScrollHandle) -> Bar {
 }
 
 // Full-page scrollers have padding inside their viewport, unlike inset lists.
+// Keep the same gap between content and thumb as the reserved gutter does.
 pub fn page_rail(margin: f32) -> f32 {
-    (margin - BAR_WIDTH) / 2.0
+    (margin - SCROLL_SPACE).max(0.0)
+}
+
+/// Reserve the scrollbar gutter only while the list actually overflows.
+pub fn gutter<T: 'static>(handle: &gpui::ScrollHandle, cx: &mut Context<T>) -> f32 {
+    let overflows = handle.max_offset().y.as_f32() > 0.5;
+    let handle = handle.clone();
+    let view = cx.entity_id();
+    cx.defer(move |cx| {
+        if (handle.max_offset().y.as_f32() > 0.5) != overflows {
+            cx.notify(view);
+        }
+    });
+    if overflows { SCROLL_SPACE } else { 0.0 }
 }
 
 pub fn scrollbar<T: 'static>(

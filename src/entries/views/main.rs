@@ -36,14 +36,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
             editor(app, window, cx, false)
         } else {
             let scroll_handle = ui::scroll_handle("entries-narrow-scroll", window, cx);
-            let overflows = scroll_handle.max_offset().y.as_f32() > 0.5;
-            let list_handle = scroll_handle.clone();
-            let entity = cx.entity_id();
-            cx.defer(move |cx| {
-                if (list_handle.max_offset().y.as_f32() > 0.5) != overflows {
-                    cx.notify(entity);
-                }
-            });
+            let gutter = ui::gutter(&scroll_handle, cx);
             let viewport = window.viewport_size().height.as_f32();
             div()
                 .size_full()
@@ -65,7 +58,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
                                 .size_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll_handle)
-                                .pr(px(if overflows { ui::SCROLL_SPACE } else { 0.0 }))
+                                .pr(px(gutter))
                                 .child(div().w_full().child(match view {
                                     View::List => list(
                                         app,
@@ -149,6 +142,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
 
     let body = if view == View::Folders {
         let handle = ui::scroll_handle("entries-folder-scroll", window, cx);
+        let folder_gutter = ui::gutter(&handle, cx);
         div()
             .size_full()
             .bg(p.paper)
@@ -163,7 +157,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&handle)
-                            .pr(px(ui::SCROLL_SPACE))
+                            .pr(px(folder_gutter))
                             .child(div().w_full().child(content(app, cx, compact, false))),
                     )
                     .child(ui::scroll_fade(&handle, p.paper))

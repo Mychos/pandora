@@ -252,6 +252,7 @@ pub(super) fn content(
 ) -> AnyElement {
     let p = theme::palette();
     let grid_handle = ui::scroll_handle("drive-grid-scroll", window, cx);
+    let gutter = ui::gutter(&grid_handle, cx);
     let allow_drag = !window.last_input_was_touch();
     let search = app.fields["drive_search"].clone();
     if let Some(s) = app.boxes.session.as_mut() {
@@ -438,9 +439,8 @@ pub(super) fn content(
     let rows = &cache.rows;
     // Use the laid-out grid width so the tree divider and frame
     // affect wrapping and virtualization in exactly the same way.
-    let column_count = move |width: f32| {
-        (((width - ui::SCROLL_SPACE + 12.0) / (CARD_W + 12.0)).floor() as usize).max(1)
-    };
+    let column_count =
+        move |width: f32| (((width - gutter + 12.0) / (CARD_W + 12.0)).floor() as usize).max(1);
     let columns = column_count(grid_handle.bounds().size.width.as_f32());
     if rows.len() > 8 {
         let handle = grid_handle.clone();
@@ -538,7 +538,7 @@ pub(super) fn content(
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&grid_handle)
-                .pr(px(ui::SCROLL_SPACE))
+                .pr(px(gutter))
                 .child(div().w_full().child(grid)),
         )
         .child(ui::scroll_fade(&grid_handle, p.paper))

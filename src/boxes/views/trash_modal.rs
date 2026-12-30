@@ -20,6 +20,7 @@ pub(crate) fn trash_modal(
     let p = theme::palette();
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
     let scroll_handle = ui::scroll_handle("trash-scroll", window, cx);
+    let gutter = ui::gutter(&scroll_handle, cx);
     let rows: Vec<_> = app
         .boxes
         .session
@@ -51,7 +52,7 @@ pub(crate) fn trash_modal(
         .max_h(px(320.0))
         .overflow_y_scroll()
         .track_scroll(&scroll_handle)
-        .pr(px(ui::SCROLL_SPACE));
+        .pr(px(gutter));
     if rows.is_empty() {
         list = list.child(ui::empty(
             t("the trash is empty"),

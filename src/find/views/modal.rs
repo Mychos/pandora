@@ -18,6 +18,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
     let glyph = if compact { 18.0 } else { 15.0 };
     let state = app.fields["find_query"].clone();
     let scroll_handle = ui::scroll_handle("find-scroll", window, cx);
+    let gutter = ui::gutter(&scroll_handle, cx);
     app.ensure_find_rows();
     if std::mem::take(&mut app.find.reveal_selection) {
         let height = scroll_handle.bounds().size.height.as_f32().max(row_h);
@@ -174,7 +175,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
                         .max_h(px(360.0))
                         .overflow_y_scroll()
                         .track_scroll(&scroll_handle)
-                        .pr(px(ui::SCROLL_SPACE))
+                        .pr(px(gutter))
                         .child(div().w_full().child(list)),
                 )
                 .child(ui::scrollbar(

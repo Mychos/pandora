@@ -15,6 +15,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
     let p = theme::palette();
     let scroll_handle = ui::scroll_handle("codes-scroll", window, cx);
+    let gutter = ui::gutter(&scroll_handle, cx);
     app.ensure_codes(now_secs());
     let Some(s) = app.boxes.session.as_ref() else {
         return div().into_any_element();
@@ -278,7 +279,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&scroll_handle)
-                        .pr(px(ui::SCROLL_SPACE))
+                        .pr(px(gutter))
                         .child(div().w_full().child(rows)),
                 )
                 .child(ui::scroll_fade(&scroll_handle, p.paper))
