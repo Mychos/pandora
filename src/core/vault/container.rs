@@ -5,16 +5,18 @@
 pub(crate) const MAGIC_V4: &[u8] = b"PANDORA4\n";
 pub(crate) const MAGIC_V5: &[u8] = b"PANDORA5\n";
 pub(crate) const MAGIC_V6: &[u8] = b"PANDORA6\n";
-/// What this version writes.
-pub(crate) const MAGIC: &[u8] = MAGIC_V6;
+pub(crate) const MAGIC_V7: &[u8] = b"PANDORA7\n";
 
 /// Fixed so the header can be read and patched without knowing the manifest's size.
+/// This is the v4-v6 block; v7 moved to a larger header that holds every access slot.
 pub(crate) const HEADER_BLOCK: usize = 4096;
 /// A version 6 box keeps two alternating commit slots after its immutable header.
 pub(crate) const COMMIT_BLOCK: usize = 4096;
 pub(crate) const COMMIT_SLOTS: usize = 2;
-/// Where the append-only data area starts in a version 6 box.
-pub(crate) const DATA_START: usize = HEADER_BLOCK * (1 + COMMIT_SLOTS);
+/// A version 7 header carries up to 16 access slots, so its block is larger.
+pub(crate) const V7_HEADER_BLOCK: usize = 16 * 1024;
+/// Where the append-only data area starts in a version 7 box.
+pub(crate) const V7_DATA_START: usize = V7_HEADER_BLOCK + COMMIT_BLOCK * COMMIT_SLOTS;
 
 /// Chunk and manifest sizes are rounded to this block; the box is never smaller
 /// than the floor.

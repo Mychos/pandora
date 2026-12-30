@@ -30,6 +30,25 @@ pub(crate) fn confirm_modal(
         Confirm::RestoreVersion => (t("Restore the previous version?").to_owned(), t("The copy beside the box replaces this one, and what is on screen goes into that copy.").to_owned(), t("Restore").to_owned(), false, None),
         Confirm::ExportCsv { neutral } => (t("Export in plaintext?").to_owned(), t("Every password in the box is written to your Downloads folder, unencrypted. Delete it once you are done.").to_owned(), t("Export").to_owned(), false, Some(*neutral)),
         Confirm::GithubErase => (t("Remove the repo's copy?").to_owned(), t("The file is deleted from the GitHub repo. The box on this device stays where it is; the next send creates the repo file again.").to_owned(), t("Remove from repo").to_owned(), true, None),
+        Confirm::RevokeAccess(id) => {
+            let name = app
+                .boxes
+                .session
+                .as_ref()
+                .and_then(|s| s.vault.access_name(id))
+                .unwrap_or("this password")
+                .to_owned();
+            (
+                t("Remove this password?").to_owned(),
+                tf(
+                    "“{name}” stops opening this box. The box is re-encrypted under a new key; copies already made keep opening with the old password.",
+                    &[("name", &name)],
+                ),
+                t("Remove").to_owned(),
+                true,
+                None,
+            )
+        }
         Confirm::ExportFile { id, neutral } => {
             let name = app.boxes.session.as_ref().and_then(|s| s.vault.any(id)).map(|i| i.name().to_owned()).unwrap_or_else(|| "This file".into());
             (t("Save it to disk?").to_owned(), tf("“{name}” leaves the box unencrypted in your Downloads folder.", &[("name", &name)]), t("Save to disk").to_owned(), false, Some(*neutral))

@@ -807,6 +807,14 @@ impl Folder {
     }
 }
 
+/// A name for one access slot, kept inside the encrypted payload so the header
+/// never says who can open the box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessName {
+    pub id: String,
+    pub name: String,
+}
+
 /// One portable box: the drive's folders and one collection per kind of record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vault {
@@ -816,6 +824,8 @@ pub struct Vault {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seq: u64,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessName>,
     /// Folders only organise the drive view, so only a drive entry lives in one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<Folder>,
@@ -848,6 +858,7 @@ impl PartialEq for Vault {
         self.version == other.version
             && self.seq == other.seq
             && self.name == other.name
+            && self.access == other.access
             && self.folders == other.folders
             && self.logins == other.logins
             && self.passkeys == other.passkeys
@@ -878,6 +889,7 @@ impl Vault {
             version: VAULT_VERSION,
             seq: 0,
             name: name.to_owned(),
+            access: Vec::new(),
             folders: Vec::new(),
             logins: Vec::new(),
             passkeys: Vec::new(),
@@ -888,6 +900,28 @@ impl Vault {
             trash: Vec::new(),
             reader: None,
         }
+    }
+
+    pub fn access_name(&self, id: &str) -> Option<&str> {
+        self.access
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.name.as_str())
+    }
+
+    pub fn name_access(&mut self, id: &str, name: &str) {
+        if let Some(entry) = self.access.iter_mut().find(|entry| entry.id == id) {
+            entry.name = name.to_owned();
+        } else {
+            self.access.push(AccessName {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+
+    pub fn forget_access(&mut self, id: &str) {
+        self.access.retain(|entry| entry.id != id);
     }
 
     /// Inline, pending path or chunks on disk; check `file.bytes()` against the

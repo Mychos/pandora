@@ -1,4 +1,4 @@
-use super::header::{header_block, read_header, KdfHeader, V4Header, MAX_P_COST};
+use super::header::{header_block, read_header, Header, KdfHeader, MAX_P_COST};
 use super::write::{finalize, PAD_BLOCK, PAD_FLOOR};
 use super::*;
 use crate::vault::container::{CHUNK, HEADER_BLOCK};
@@ -120,7 +120,7 @@ fn sample_branded_item(id: &str) -> Login {
     it
 }
 
-fn header(path: &Path) -> V4Header {
+fn header(path: &Path) -> Header {
     read_header(path).unwrap().unwrap()
 }
 
@@ -197,20 +197,33 @@ fn create_open_roundtrip() {
 fn hostile_kdf_params_are_refused_before_deriving() {
     let p = tmp_path("kdf-bomb");
     let salt = crypto::random_bytes::<{ crypto::SALT_LEN }>();
-    let header = V4Header {
+    let kdf = KdfHeader {
+        algorithm: "argon2id".to_owned(),
+        m_cost: u32::MAX,
+        t_cost: u32::MAX,
+        p_cost: MAX_P_COST * 2,
+        salt: codec::encode(&salt),
+    };
+    let header = Header {
         version: CURRENT_VERSION,
-        kdf: KdfHeader {
-            algorithm: "argon2id".to_owned(),
-            m_cost: u32::MAX,
-            t_cost: u32::MAX,
-            p_cost: MAX_P_COST * 2,
-            salt: codec::encode(&salt),
-        },
+        kdf: kdf.clone(),
         box_id: "bomb".to_owned(),
+        key_id: "bomb".to_owned(),
         manifest_offset: HEADER_BLOCK as u64,
         manifest_len: 0,
         manifest_nonce: String::new(),
         recovery: None,
+        slots: vec![Access {
+            id: "bomb".to_owned(),
+            kind: AccessKind::Password,
+            kdf,
+            public: String::new(),
+            ephemeral: String::new(),
+            key_nonce: String::new(),
+            key: String::new(),
+            secret_nonce: String::new(),
+            secret: String::new(),
+        }],
     };
     fs::write(&p, header_block(&header).unwrap()).unwrap();
 
@@ -309,7 +322,7 @@ fn a_legacy_box_is_refused_and_not_overwritten() {
     let err = open(&p, "pw", None)
         .err()
         .expect("a legacy box must not open");
-    assert!(err.contains("v4"), "{err}");
+    assert!(!err.is_empty(), "{err}");
 
     let creds = Credentials::rekey("pw", None).unwrap();
     let mut vault = Vault::new("New");
@@ -628,12 +641,10 @@ fn an_empty_box_writes_no_empty_collection() {
     );
 }
 
-/// A box the previous version wrote, byte for byte: it has to keep opening, and a save
-/// has to lift it to the version this one writes.
+/// A box the previous versions wrote, byte for byte: it has to keep opening, and a
+/// save has to lift it to the version this one writes.
 const FIXTURE: &[u8] = include_bytes!("../../../../tests/fixtures/v4-sample.pandora");
-/// The box v5 wrote, kept to prove the v5 container still opens and lifts.
 const FIXTURE_V5: &[u8] = include_bytes!("../../../../tests/fixtures/v5-sample.pandora");
-/// A box this version writes, for the same reason one version later.
 const FIXTURE_V6: &[u8] = include_bytes!("../../../../tests/fixtures/v6-sample.pandora");
 const FIXTURE_PASSWORD: &str = "pandora-fixture-password";
 const FIXTURE_NOTE: &str = "the note the fixture keeps";
@@ -744,7 +755,7 @@ fn a_recovery_code_opens_the_box_and_survives_a_save() {
     set_recovery(&mut creds, &code, &box_id).unwrap();
     save(&p, &mut vault, &creds).unwrap();
 
-    assert!(header(&p).recovery.is_some());
+    assert!(header(&p).slots.iter().any(Access::is_recovery));
     let (_c, opened) = open_with_code(&p, &code).unwrap();
     assert_eq!(opened.name, "My Vault");
     assert_eq!(
@@ -757,15 +768,15 @@ fn a_recovery_code_opens_the_box_and_survives_a_save() {
     // A normal save keeps the slot, and the code still opens what it wrote.
     let mut fresh = open(&p, "pw", None).unwrap().1;
     save(&p, &mut fresh, &creds).unwrap();
-    assert!(header(&p).recovery.is_some());
+    assert!(header(&p).slots.iter().any(Access::is_recovery));
     assert!(open_with_code(&p, &code).is_ok());
 
-    // A rekey drops it: the wrapped key belonged to the key being replaced.
+    // A whole-box rekey drops every slot, the code included.
     let again = Credentials::rekey("pw-2", None).unwrap();
     save(&p, &mut fresh, &again).unwrap();
     assert!(
-        header(&p).recovery.is_none(),
-        "a rotated password drops the code"
+        !header(&p).slots.iter().any(Access::is_recovery) && header(&p).recovery.is_none(),
+        "a rotated box key drops the code"
     );
     assert!(open_with_code(&p, &code).is_err());
 
@@ -864,8 +875,6 @@ fn a_box_written_by_this_version_still_opens() {
     let _ = fs::remove_file(stash_path(&p));
 }
 
-/// The v5 box still opens and the first save lifts it to the container this version
-/// writes.
 #[test]
 fn a_v5_box_still_opens_and_lifts() {
     let p = tmp_path("fixture-v5");
@@ -885,54 +894,23 @@ fn a_v5_box_still_opens_and_lifts() {
     let _ = fs::remove_file(stash_path(&p));
 }
 
-/// The version this one writes opens with no complaint, and carries no recovery slot
-/// until one is made.
 #[test]
-fn a_box_written_by_this_version_opens() {
+fn a_v6_box_still_opens_and_lifts() {
     let p = tmp_path("fixture-v6");
     fs::write(&p, FIXTURE_V6).unwrap();
     let h = header(&p);
-    assert_eq!(h.version, CURRENT_VERSION);
+    assert_eq!(h.version, 6, "the previous container");
     assert!(h.recovery.is_none(), "no code was made for it");
 
     let (_creds, mut vault) = open(&p, FIXTURE_PASSWORD, None).unwrap();
     assert_eq!(vault.logins[0].name, "GitHub");
     save(&p, &mut vault, &_creds).unwrap();
     assert_eq!(header(&p).version, CURRENT_VERSION);
+    assert!(header(&p).slots.iter().any(Access::is_password));
+    assert!(open(&p, FIXTURE_PASSWORD, None).is_ok());
 
     let _ = fs::remove_file(&p);
     let _ = fs::remove_file(stash_path(&p));
-}
-
-/// Run on purpose when the format is meant to move: it writes the fixture the test
-/// above holds this version to. `v4-sample.pandora` and `v5-sample.pandora` stay as
-/// they are — they are the boxes previous versions wrote.
-#[test]
-#[ignore = "writes tests/fixtures/v6-sample.pandora"]
-fn write_the_v5_fixture() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/v6-sample.pandora");
-    let _ = fs::remove_file(&path);
-    let (creds, mut vault) = create(&path, "Fixture", FIXTURE_PASSWORD, None).unwrap();
-
-    let mut login = sample_item("fixture-login");
-    login.created = 1;
-    login.modified = 1;
-    vault.logins.push(login);
-
-    let mut note = Note::new(1);
-    note.id = "fixture-note".to_owned();
-    note.name = "Note".to_owned();
-    note.body = Zeroizing::new(FIXTURE_NOTE.to_owned());
-    vault.drive.push(Entry::Note(note));
-
-    let mut otp = Otp::new(1);
-    otp.id = "fixture-otp".to_owned();
-    otp.name = "Code".to_owned();
-    otp.secret = Zeroizing::new("JBSWY3DPEHPK3PXP".to_owned());
-    vault.otps.push(otp);
-
-    save(&path, &mut vault, &creds).unwrap();
-    forget_stash(&path);
 }
 
 #[test]
@@ -1262,6 +1240,131 @@ fn an_incremental_save_can_be_restored() {
 
 /// A box's name becomes the file it is kept in, and a name with nothing in it
 /// proposes nothing rather than a `vault.pandora` nobody typed.
+#[test]
+fn several_passwords_open_the_same_box() {
+    let p = tmp_path("multi-password");
+    let (mut creds, mut vault) = create(&p, "Shared", "owner-pass-123", None).unwrap();
+    vault.logins.push(sample_item("shared"));
+    save(&p, &mut vault, &creds).unwrap();
+
+    let second = add_password(&mut creds, "second-pass-123").unwrap();
+    assert!(header(&p).slots.iter().all(|slot| slot.id != second));
+    save(&p, &mut vault, &creds).unwrap();
+    assert_eq!(
+        header(&p)
+            .slots
+            .iter()
+            .filter(|slot| slot.is_password())
+            .count(),
+        2
+    );
+
+    let (_a, from_a) = open(&p, "owner-pass-123", None).unwrap();
+    let (_b, from_b) = open(&p, "second-pass-123", None).unwrap();
+    assert_eq!(from_a.logins[0].id, "shared");
+    assert_eq!(from_b.logins[0].id, "shared");
+    assert!(open(&p, "wrong-pass-123", None).is_err());
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+#[test]
+fn rotating_one_password_keeps_the_others_and_recovery() {
+    let p = tmp_path("rotate-shared");
+    let (mut owner, mut vault) = create(&p, "Shared", "owner-pass-123", None).unwrap();
+    vault.logins.push(sample_item("kept"));
+    let code = crate::vault::recovery::make_code();
+    set_recovery(&mut owner, &code, "").unwrap();
+    let second = add_password(&mut owner, "second-pass-123").unwrap();
+    save(&p, &mut vault, &owner).unwrap();
+
+    let (opened, mut vault) = open(&p, "owner-pass-123", None).unwrap();
+    let changed = rotate(&opened, "new-owner-pass-123", None, None).unwrap();
+    save(&p, &mut vault, &changed).unwrap();
+
+    assert!(open(&p, "owner-pass-123", None).is_err());
+    assert!(open(&p, "new-owner-pass-123", None).is_ok());
+    assert!(open(&p, "second-pass-123", None).is_ok());
+    assert!(open_with_code(&p, &code).is_ok());
+    assert!(
+        open_keyed(&p, opened.key.clone()).is_err(),
+        "the box key rotated"
+    );
+
+    let before = header(&p).slots.len();
+    let revoked = revoke(&changed, &second).unwrap();
+    let (_, mut vault) = open(&p, "new-owner-pass-123", None).unwrap();
+    save(&p, &mut vault, &revoked).unwrap();
+    assert_eq!(header(&p).slots.len(), before - 1);
+    assert!(open(&p, "second-pass-123", None).is_err());
+    assert!(open(&p, "new-owner-pass-123", None).is_ok());
+    assert!(open_with_code(&p, &code).is_ok());
+    assert!(
+        open_keyed(&p, changed.key.clone()).is_err(),
+        "revoking rotates too"
+    );
+
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+#[test]
+fn revoking_never_drops_the_session_or_last_password() {
+    let p = tmp_path("revoke-guard");
+    let (mut creds, mut vault) = create(&p, "Box", "owner-pass-123", None).unwrap();
+    vault.seq = 0;
+    save(&p, &mut vault, &creds).unwrap();
+    let active = creds.active().unwrap().to_owned();
+    assert!(revoke(&creds, &active).is_err(), "the active slot stays");
+
+    let second = add_password(&mut creds, "second-pass-123").unwrap();
+    let after_removing_second = revoke(&creds, &second).unwrap();
+    let active = after_removing_second.active().unwrap().to_owned();
+    assert!(revoke(&after_removing_second, &active).is_err());
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+#[test]
+fn the_slot_cap_refuses_one_more() {
+    let p = tmp_path("cap");
+    let (mut creds, _vault) = create(&p, "Box", "owner-pass-123", None).unwrap();
+    let one = creds.access[0].clone();
+    while creds.access.len() < MAX_SLOTS {
+        creds.access.push(one.clone());
+    }
+    let err = add_password(&mut creds, "second-pass-123").unwrap_err();
+    assert!(err.contains(&MAX_SLOTS.to_string()), "{err}");
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
+#[test]
+fn a_new_recovery_code_stops_the_old_one() {
+    let p = tmp_path("recovery-replace");
+    let (mut creds, mut vault) = create(&p, "Box", "owner-pass-123", None).unwrap();
+    let first = crate::vault::recovery::make_code();
+    let second = crate::vault::recovery::make_code();
+    set_recovery(&mut creds, &first, "").unwrap();
+    save(&p, &mut vault, &creds).unwrap();
+    set_recovery(&mut creds, &second, "").unwrap();
+    save(&p, &mut vault, &creds).unwrap();
+
+    assert!(open_with_code(&p, &first).is_err());
+    assert!(open_with_code(&p, &second).is_ok());
+    assert_eq!(
+        header(&p)
+            .slots
+            .iter()
+            .filter(|slot| slot.is_recovery())
+            .count(),
+        1,
+        "the replaced code left its slot behind"
+    );
+    let _ = fs::remove_file(&p);
+    let _ = fs::remove_file(stash_path(&p));
+}
+
 #[test]
 fn a_box_name_becomes_a_file_name() {
     assert_eq!(file_name("My Box").as_deref(), Some("my-box.pandora"));

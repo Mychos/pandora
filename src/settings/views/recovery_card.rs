@@ -11,7 +11,7 @@ pub(crate) fn recovery_card(app: &mut App, cx: &mut Context<App>) -> AnyElement 
         .boxes
         .session
         .as_ref()
-        .is_some_and(|s| s.creds.recovery.is_some());
+        .is_some_and(|s| s.creds.has_recovery());
     if let Some(code) = app.auth.code_shown.clone() {
         let text = code.to_string();
         let copy_text = text.clone();

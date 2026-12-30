@@ -3,7 +3,7 @@ use gpui::Context;
 use crate::auth::domain::MIN_PASSWORD_LEN;
 use crate::shell::views::state::{App, OpKind, OpOutcome};
 use pandora_core::shared::i18n::tf;
-use pandora_core::vault::store::{self, Credentials};
+use pandora_core::vault::store;
 
 use super::*;
 impl App {
@@ -30,7 +30,12 @@ impl App {
                 let (opened, _) = store::open(&path, &current, keyfile.as_deref().map(|k| k.as_slice()))
                     .map_err(|_| "Current master password is incorrect, this box needs its keyfile, or its file changed".to_owned())?;
                 let keeps = opened.needs_keyfile().unwrap_or(false);
-                let creds = Credentials::rekey(&new, keyfile.as_deref().map(|k| k.as_slice()).filter(|_| keeps))?;
+                let creds = store::rotate(
+                    &opened,
+                    &new,
+                    keyfile.as_deref().map(|k| k.as_slice()).filter(|_| keeps),
+                    None,
+                )?;
                 Ok(OpOutcome::PasswordChanged(path.clone(), creds, erase_remote))
             })();
             use zeroize::Zeroize;

@@ -1,11 +1,6 @@
 //! The recovery code: a printed line that opens the box when the master password is
-//! gone. It is not a second password — the box stays sealed with its own key — it is a
-//! copy of that key wrapped under a code the user writes down.
-//!
-//! The wrapped key lives in the box's header, in the clear like the KDF parameters and
-//! for the same reason: it has to be readable before anything is decrypted. It says
-//! nothing on its own — the code is the only thing that opens it — and it is inside the
-//! header's AAD, so it cannot be swapped under the ciphertext.
+//! gone. v7 seals an access slot like a password does; v4-v6 wrapped the box key
+//! directly under the code, and that slot is still read until the box is lifted.
 
 use crate::vault::codec;
 use crate::vault::crypto::{self, KdfParams, Key};
@@ -17,7 +12,7 @@ use zeroize::Zeroizing;
 /// guessing it is not a plan: 256 bits.
 const CODE_LEN: usize = 32;
 
-/// The wrapped key, in the header.
+/// The wrapped key, in a legacy header or commit record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     /// base64
@@ -68,11 +63,16 @@ fn decode_code(code: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The bytes a code carries, after case-folding and dropping dashes.
+pub(crate) fn code_bytes(code: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    decode_code(code).map(Zeroizing::new)
+}
+
 fn aad(box_id: &str, salt: &str) -> Vec<u8> {
     format!("pandora-recovery|{box_id}|{salt}").into_bytes()
 }
 
-/// Wrap the box's key under a code. The key itself never changes: this is a copy.
+/// Wrap the box's key under a code, for a legacy header.
 pub fn wrap(key: &Key, code: &str, box_id: &str) -> Result<Slot, String> {
     let secret = Zeroizing::new(decode_code(code)?);
     let salt = crypto::random_bytes::<{ crypto::SALT_LEN }>();
@@ -89,7 +89,7 @@ pub fn wrap(key: &Key, code: &str, box_id: &str) -> Result<Slot, String> {
     })
 }
 
-/// Open the copy with the code. A wrong code is a wrong key, and the tag says so.
+/// Open a legacy copy with the code. A wrong code is a wrong key, and the tag says so.
 pub fn unwrap(slot: &Slot, code: &str, box_id: &str) -> Result<Key, String> {
     let secret = Zeroizing::new(decode_code(code)?);
     let salt = codec::decode(&slot.salt)?;

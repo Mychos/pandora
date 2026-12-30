@@ -165,11 +165,11 @@ pub(super) fn sync_dir(_dir: &Path) -> Result<(), String> {
 /// bytes changing — while these bytes carry a fresh nonce on every save, so another
 /// writer cannot land on the same one. Cheap: one 4 KiB read, not the whole box.
 pub fn prefix_digest(path: &Path) -> Option<String> {
-    use crate::vault::container::DATA_START;
+    use crate::vault::container::V7_DATA_START;
     use std::io::Read;
 
     let mut file = fs::File::open(path).ok()?;
-    let mut head = vec![0u8; DATA_START];
+    let mut head = vec![0u8; V7_DATA_START];
     let mut filled = 0;
     while filled < head.len() {
         match file.read(&mut head[filled..]) {

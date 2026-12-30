@@ -72,6 +72,7 @@ impl App {
             Confirm::ExportCsv { .. } => self.export_csv(cx),
             Confirm::ExportFile { id, neutral } => self.export_file(&id, neutral, cx),
             Confirm::GithubErase => self.github_erase(cx),
+            Confirm::RevokeAccess(id) => self.revoke_access(id, cx),
         }
         self.confirm = None;
         cx.notify();

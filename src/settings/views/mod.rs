@@ -1,3 +1,4 @@
+mod access_card;
 mod agent_card_body;
 mod app_slider;
 mod attempts_card_body;
@@ -17,6 +18,7 @@ mod scheme_tile;
 mod secret_row;
 mod trash_card_body;
 
+pub(crate) use access_card::access_card_body;
 pub(crate) use agent_card_body::agent_card_body;
 pub(crate) use app_slider::app_slider;
 pub(crate) use attempts_card_body::attempts_card_body;

@@ -1807,6 +1807,89 @@ fn password_change_saves_off_the_ui_thread(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn access_password_can_be_added_and_revoked(cx: &mut TestAppContext) {
+    use pandora::shell::views::state::OpKind;
+    use pandora_core::vault::store;
+    let _guard = SERIAL.lock().unwrap();
+    let dir = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    frame(cx);
+    let path = dir.join("shared.pandora");
+    let _ = std::fs::remove_file(&path);
+    let (creds, vault) = store::create(&path, "Shared", "master-pass-123", None).unwrap();
+    app.update(cx, |app, cx| app.enter(creds, vault, path.clone(), cx));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_field("access_name", "Ana", window, cx);
+            app.set_field("access_password", "second-pass-456", window, cx);
+            app.add_access(cx);
+            assert!(matches!(app.op_kind, Some(OpKind::AddAccess)));
+        });
+    });
+    for _ in 0..1000 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.op_kind.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        assert!(app.op_kind.is_none(), "adding the password finished");
+        let session = app.boxes.session.as_ref().unwrap();
+        assert_eq!(
+            session
+                .creds
+                .access()
+                .iter()
+                .filter(|slot| slot.is_password())
+                .count(),
+            2
+        );
+        assert_eq!(session.vault.access.len(), 1);
+        assert_eq!(session.vault.access[0].name, "Ana");
+    });
+    assert!(store::open(&path, "master-pass-123", None).is_ok());
+    assert!(store::open(&path, "second-pass-456", None).is_ok());
+
+    let id = app.read_with(cx, |app, _| {
+        let session = app.boxes.session.as_ref().unwrap();
+        session
+            .creds
+            .access()
+            .iter()
+            .find(|slot| slot.is_password() && Some(slot.id.as_str()) != session.creds.active())
+            .unwrap()
+            .id
+            .clone()
+    });
+    app.update(cx, |app, cx| app.revoke_access(id, cx));
+    for _ in 0..1000 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.op_kind.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        assert!(app.op_kind.is_none(), "revoking finished");
+        assert!(app.boxes.session.as_ref().unwrap().vault.access.is_empty());
+    });
+    assert!(store::open(&path, "second-pass-456", None).is_err());
+    assert!(store::open(&path, "master-pass-123", None).is_ok());
+}
+
+#[gpui::test]
 fn closing_saves_async_with_visible_feedback(cx: &mut TestAppContext) {
     use pandora::shell::views::state::ExitAction;
     use pandora_core::vault::store;

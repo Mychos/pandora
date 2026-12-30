@@ -227,6 +227,7 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
             .w_full(),
         );
     let master_card = card(t("Master password"), master_body.into_any_element());
+    let access_card = card(t("Access"), access_card_body(app, cx));
 
     let recovery_body = recovery_card(app, cx);
     let recovery_card = card(t("Recovery code"), recovery_body);
@@ -250,6 +251,7 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
         .child(mirror_card)
         .when_some(github_card, |d, github_card| d.child(github_card))
         .child(master_card)
+        .child(access_card)
         .child(recovery_card)
         .child(key_card)
         .child(lock_card)

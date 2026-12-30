@@ -43,6 +43,12 @@ pub fn merge(local: &Vault, other: &Vault, now: u64) -> Merged {
     // The reader behind a chunked note or file belongs to the box it was opened from;
     // a merged box's own reader is attached by whoever writes it.
     vault.reader = local.reader.clone();
+    vault.access = local.access.clone();
+    for entry in &other.access {
+        if !vault.access.iter().any(|ours| ours.id == entry.id) {
+            vault.access.push(entry.clone());
+        }
+    }
 
     vault.folders = union(&local.folders, &other.folders, now, &mut tally);
     vault.logins = union(&local.logins, &other.logins, now, &mut tally);

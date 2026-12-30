@@ -28,14 +28,15 @@ private repo on somebody else's server — and remaining unreadable without the
 master password.
 
 - **At rest.** The manifest and every chunk are XChaCha20-Poly1305 with a random
-  24-byte nonce, under a key derived with Argon2id (64 MiB, 3 passes, 4 lanes,
-  16-byte salt). Header parameters and the selected commit slot are authenticated
-  as the manifest's AEAD associated data, so they cannot be turned down under the
-  ciphertext (`src/vault/crypto.rs`, `vault/store.rs`). The v6 manifest is deflated
-  CBOR before sealing. Chunk AAD binds the box id, record id and kind, chunk index
-  and plaintext length, so chunks cannot be moved. Saves are append-only until a
-  compaction; two alternating checksummed commit slots keep one previous version
-  and a torn slot falls back to the other.
+  24-byte nonce, under a random 256-bit box key; each access slot wraps that key to
+  an X25519 keypair whose private half is derived under Argon2id (64 MiB, 3 passes,
+  4 lanes, 16-byte salt). Header parameters and the selected commit slot are
+  authenticated as the manifest's AEAD associated data, so they cannot be turned
+  down under the ciphertext (`src/vault/crypto.rs`, `vault/store.rs`). The manifest
+  is deflated CBOR before sealing. Chunk AAD binds the box id, record id and kind,
+  chunk index and plaintext length, so chunks cannot be moved. Saves are append-only
+  until a compaction; two alternating checksummed commit slots keep one previous
+  version and a torn slot falls back to the other.
 - **The optional keyfile.** A second factor: the BLAKE2b-512 digest of the file is
   appended to the password before derivation, so the password alone is not enough
   and the file alone is not either. The box does not record whether a keyfile
@@ -160,27 +161,48 @@ an import could not. The header says who sealed it and when, and it is authentic
 the ciphertext's tag: changing the recipient or the moment makes the file refuse to
 open. A passphrase share is sealed with Argon2id, and its strength is the passphrase's.
 
+## Access slots
+
+A v7 box has up to 16 access slots: one password per person (the owner's included)
+plus a recovery code. Each is an X25519 keypair; its private key is wrapped with
+Argon2id over that person's password (and keyfile if the owner uses one), and the
+box's random key is sealed to the public key. The names people give slots live in the
+encrypted payload, never in the clear header.
+
+- **Adding a password.** `store::add_password` seals the current box key to a new slot
+  and needs no chunk rewrite. The settings page's Access card lists the slots and the
+  one this session opened.
+- **Revoking a password.** `store::revoke` removes the slot, generates a new random
+  box key, re-encrypts every chunk on the next save, and reseals the new key to every
+  remaining slot. The remaining passwords and recovery code keep working. The stash
+  and the other commit slot are dropped by the full rewrite. Copies already made — on
+  another device or in a repository — still open with the removed password; the
+  confirmation says so, and the existing mirror erase is the only thing that can
+  remove a repository's copy.
+- **Changing a password.** `store::rotate` replaces the active slot's keypair and
+  rotates the box key the same way, so changing one person's password never invalidates
+  another's. A v4-v6 box gets its password converted to a slot on open; its old
+  commit-record recovery slot is kept until replaced or until the key rotates.
+
 ## The recovery code
 
-A box created or changed by this version can carry one slot in its header: the box's
-own key, encrypted under a 256-bit code the user writes down (base32, so a printer and
-a person can tell an `O` from a `0`). It is not a second password and it is not a
-reset — nothing on this side can recover a box whose code was never made.
+A box created or changed by this version can carry a recovery slot: a fresh X25519
+keypair whose private key is wrapped under a 256-bit code the user writes down
+(base32, so a printer and a person can tell an `O` from a `0`), with the box key sealed
+to its public half. It is not a second password and it is not a reset — nothing on
+this side can recover a box whose code was never made.
 
-- **What the slot is.** The same key the password derives, wrapped with Argon2id over
-  the code and XChaCha20-Poly1305, with the salt, the nonce and the wrapped key in the
-  clear header like the KDF parameters. It says nothing on its own, and it is inside
-  the header's AAD, so it cannot be swapped for another wrapped key.
+- **What the slot is.** The private key sealed with Argon2id over the code and
+  XChaCha20-Poly1305, the salt, nonces and public key in the clear header like the KDF
+  parameters. It says nothing on its own, and it is inside the header's AAD, so it
+  cannot be swapped for another wrapped key.
 - **What it costs.** Anyone holding the box file and the code opens the box. The code
   is a second key to the same door: keep it away from the file, and treat a photograph
   of it as a key.
-- **When it goes.** A rekey — a new master password, a new keyfile, enrolling or
-  dropping the YubiKey — drops the slot: what it wraps is the key being replaced. The
-  settings page says so, and a new code is one click after.
-- **v5.** The header grew this slot, which the AAD covers, so the version moved to 5.
-  A v4 box still opens and is written as v5 on the next save; a v5 box is refused by an
-  older build, as every newer box is. v6 keeps the same wrapped slot in its commit
-  record and is opened by this release.
+- **When it goes.** A recovery slot survives a password change, a new keyfile or a
+  YubiKey enrolment because the new box key is resealed to its public key. Making a new
+  code replaces it. A legacy v4-v6 slot (the box key wrapped directly in the header or
+  commit) still opens until a new code replaces it or the key rotates.
 
 ## Autofill on Android
 
@@ -250,7 +272,7 @@ pandora/
 A full rewrite, adopt or restore keeps the one previous version in a stash under
 `backups/` (hard-linked when the filesystem and mode allow, otherwise written through
 `private_file` rather than `fs::copy`, so a box somebody once left at 0644 does not
-put a second, world-readable copy of the same secret in the folder). Ordinary v6 saves
+put a second, world-readable copy of the same secret in the folder). Ordinary saves
 do not copy the file: the alternate commit slot inside the box is the previous
 version. A password change drops the stash, because it is sealed with the key the
 change just replaced. A `<box>.pandora.<uuid>.tmp` exists only while a full rewrite
@@ -350,7 +372,8 @@ updated by one.
 | Key derivation | Argon2id, 64 MiB, 3 passes, 4 lanes, 16-byte salt | `vault/crypto.rs` |
 | Keyfile | BLAKE2b-512 of the file, appended to the password before derivation | `vault/crypto.rs` |
 | Encryption | XChaCha20-Poly1305, random 24-byte nonce per chunk and manifest | `vault/crypto.rs`, `vault/store.rs` |
-| Header binding | header/commit as the manifest's AEAD associated data, version-tagged (`pandora4\|…`, `pandora5\|…`, `pandora6\|…`) | `vault/store/header.rs` |
+| Header binding | header/commit as the manifest's AEAD associated data, version-tagged (`pandora7\|…`) | `vault/store/header.rs` |
+| Access slots | X25519 keypairs; private key under Argon2id, box key sealed to the public key | `vault/store/access.rs` |
 | Clipboard fingerprint | BLAKE2, never the text | `vault/crypto.rs`, `features/shell/clipboard.rs` |
 | Box key in prefs | 128-bit BLAKE2b digest of the canonical path | `vault/crypto.rs`, `crypto::digest` |
 | Phone seal | platform keystore (Keystore/Keychain) over the derived key | `features/auth/biometric/` |
@@ -361,8 +384,8 @@ well-known one from the RustCrypto crates, chosen for what it is.
 ## Supported versions
 
 The project is pre-1.0 and single-track: fixes land on `main`. This version reads
-v4, v5 and v6 and writes v6; an older container is refused rather than migrated. The
-format is not frozen yet, so a new persisted field is always optional.
+v4-v6 and writes v7; an older container is refused rather than migrated. The format
+is not frozen yet, so a new persisted field is always optional.
 
 ## Audit checklist (for an external review)
 

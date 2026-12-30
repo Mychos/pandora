@@ -1,10 +1,12 @@
 //! The chunked writer: every record is staged first, so a failed save rolls back.
 
 use super::atomic::{parent_of, private_file, snapshot, stash_path, sync_dir};
-use super::header::{commit_block, header_block, read_layout, v4_aad, Commit, Layout, V4Header};
+use super::header::{
+    aad, commit_block, header_block, read_layout, Commit, Header, KdfHeader, Layout,
+};
 use super::{Credentials, CURRENT_VERSION, EXT};
 use crate::vault::codec;
-use crate::vault::container::{self, Kind, CHUNK, COMMIT_BLOCK, DATA_START, HEADER_BLOCK};
+use crate::vault::container::{self, Kind, CHUNK, COMMIT_BLOCK, V7_DATA_START, V7_HEADER_BLOCK};
 pub(super) use crate::vault::container::{PAD_BLOCK, PAD_FLOOR};
 use crate::vault::crypto::{self, Key};
 use crate::vault::model::{BlobRecord, ChunkRef, Deleted, Entry, File, Note, PendingFile, Vault};
@@ -400,9 +402,36 @@ fn touch(path: &Path) {
     }
 }
 
-fn sealed_manifest(vault: &Vault, header: &mut V4Header, key: &Key) -> Result<Vec<u8>, String> {
+fn header_of(creds: &Credentials, box_id: &str, offset: u64) -> Header {
+    let kdf = creds
+        .access
+        .iter()
+        .find(|slot| slot.is_password())
+        .or_else(|| creds.access.first())
+        .map(|slot| slot.kdf.clone())
+        .unwrap_or(KdfHeader {
+            algorithm: "argon2id".to_owned(),
+            m_cost: crypto::M_COST,
+            t_cost: crypto::T_COST,
+            p_cost: crypto::P_COST,
+            salt: String::new(),
+        });
+    Header {
+        version: CURRENT_VERSION,
+        kdf,
+        box_id: box_id.to_owned(),
+        key_id: creds.key_id.clone(),
+        slots: creds.access.clone(),
+        recovery: creds.recovery.clone(),
+        manifest_offset: offset,
+        manifest_len: 0,
+        manifest_nonce: String::new(),
+    }
+}
+
+fn sealed_manifest(vault: &Vault, header: &mut Header, key: &Key) -> Result<Vec<u8>, String> {
     let mut plain = super::manifest::encode(vault)?;
-    let nonce = crypto::encrypt_in_place(&mut plain, key, &v4_aad(header))?;
+    let nonce = crypto::encrypt_in_place(&mut plain, key, &aad(header))?;
     header.manifest_len = plain.len() as u64;
     header.manifest_nonce = codec::encode(&nonce);
     Ok(plain)
@@ -443,8 +472,9 @@ fn record_bytes(record: &BlobRecord) -> u64 {
 }
 
 fn append_base(layout: &Layout) -> u64 {
-    let Layout::V6 { slots, .. } = layout else {
-        return PAD_FLOOR as u64;
+    let slots = match layout {
+        Layout::V6 { slots, .. } | Layout::V7 { slots, .. } => slots,
+        Layout::Legacy(_) => return PAD_FLOOR as u64,
     };
     let end = slots
         .iter()
@@ -488,7 +518,7 @@ fn estimate_entry(entry: &Entry, live: &mut u64, appended: &mut u64) {
 }
 
 fn needs_compaction(path: &Path, layout: &Layout, vault: &Vault) -> bool {
-    let Layout::V6 { slots, active, .. } = layout else {
+    let Layout::V7 { slots, active, .. } = layout else {
         return false;
     };
     let Some(active_commit) = slots[*active].as_ref() else {
@@ -508,7 +538,7 @@ fn needs_compaction(path: &Path, layout: &Layout, vault: &Vault) -> bool {
     appended += manifest_est;
     let base = append_base(layout);
     let final_len = base.saturating_add(appended).div_ceil(PAD_BLOCK as u64) * PAD_BLOCK as u64;
-    let new_live = DATA_START as u64 + live_chunks + manifest_est;
+    let new_live = V7_DATA_START as u64 + live_chunks + manifest_est;
     let garbage = final_len.saturating_sub(new_live);
     let _ = path;
     garbage > COMPACT_FLOOR && garbage.saturating_mul(2) >= new_live
@@ -532,7 +562,7 @@ fn write_full(
     let tmp = path.with_extension(format!("{EXT}.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> Result<(), String> {
         let mut out = private_file(&tmp).map_err(|e| format!("Cannot write: {e}"))?;
-        out.write_all(&vec![0u8; DATA_START])
+        out.write_all(&vec![0u8; V7_DATA_START])
             .map_err(|e| format!("Cannot write: {e}"))?;
         for entry in vault.drive.iter_mut() {
             stage_entry(
@@ -550,15 +580,7 @@ fn write_full(
         let manifest_offset = out
             .stream_position()
             .map_err(|e| format!("Cannot write: {e}"))?;
-        let mut header = V4Header {
-            version: CURRENT_VERSION,
-            kdf: creds.header.clone(),
-            box_id: box_id.to_owned(),
-            manifest_offset,
-            manifest_len: 0,
-            manifest_nonce: String::new(),
-            recovery: creds.recovery.clone(),
-        };
+        let mut header = header_of(creds, box_id, manifest_offset);
         let manifest = sealed_manifest(vault, &mut header, &creds.key)?;
         out.write_all(&manifest)
             .map_err(|e| format!("Cannot write: {e}"))?;
@@ -574,10 +596,10 @@ fn write_full(
             manifest_offset,
             header.manifest_len,
             header.manifest_nonce.clone(),
-            creds.recovery.clone(),
+            None,
         );
         let commit = commit_block(&commit)?;
-        out.seek(SeekFrom::Start(HEADER_BLOCK as u64))
+        out.seek(SeekFrom::Start(V7_HEADER_BLOCK as u64))
             .map_err(|e| format!("Cannot write: {e}"))?;
         out.write_all(&commit)
             .map_err(|e| format!("Cannot write: {e}"))?;
@@ -604,13 +626,13 @@ fn write_append(
     files: &mut Vec<StagedFile>,
     notes: &mut Vec<StagedNote>,
 ) -> Result<(), String> {
-    let Layout::V6 {
+    let Layout::V7 {
         header,
         slots,
         active,
     } = layout
     else {
-        return Err("Append save needs a v6 box".to_owned());
+        return Err("Append save needs a v7 box".to_owned());
     };
     let active_commit = slots[*active]
         .as_ref()
@@ -657,15 +679,7 @@ fn write_append(
     let manifest_offset = out
         .stream_position()
         .map_err(|e| format!("Cannot write box: {e}"))?;
-    let mut header_view = V4Header {
-        version: CURRENT_VERSION,
-        kdf: creds.header.clone(),
-        box_id: header.box_id.clone(),
-        manifest_offset,
-        manifest_len: 0,
-        manifest_nonce: String::new(),
-        recovery: creds.recovery.clone(),
-    };
+    let mut header_view = header_of(creds, &header.box_id, manifest_offset);
     let manifest = sealed_manifest(vault, &mut header_view, &creds.key)?;
     out.write_all(&manifest)
         .map_err(|e| format!("Cannot write box: {e}"))?;
@@ -680,12 +694,14 @@ fn write_append(
         manifest_offset,
         header_view.manifest_len,
         header_view.manifest_nonce.clone(),
-        creds.recovery.clone(),
+        None,
     );
     let block = commit_block(&commit)?;
     let slot = 1 - *active;
-    out.seek(SeekFrom::Start((HEADER_BLOCK + slot * COMMIT_BLOCK) as u64))
-        .map_err(|e| format!("Cannot write box: {e}"))?;
+    out.seek(SeekFrom::Start(
+        (V7_HEADER_BLOCK + slot * COMMIT_BLOCK) as u64,
+    ))
+    .map_err(|e| format!("Cannot write box: {e}"))?;
     out.write_all(&block)
         .map_err(|e| format!("Cannot write box: {e}"))?;
     out.sync_all().map_err(|e| format!("Fsync: {e}"))?;
@@ -706,22 +722,25 @@ fn write_box(
     let layout = read_layout(path)?;
     if layout.is_none() && path.exists() {
         return Err(format!(
-            "Not a Pandora v4 box: refusing to overwrite {}",
+            "Not a Pandora box: refusing to overwrite {}",
             path.display()
         ));
     }
     let old_header = layout.as_ref().map(Layout::view);
-    let same_key = old_header
-        .as_ref()
-        .is_some_and(|header| header.kdf == creds.header);
-    let box_id = match &old_header {
-        Some(header) if same_key => header.box_id.clone(),
-        _ => codec::encode(&crypto::random_bytes::<16>()),
-    };
+    let same_key = old_header.as_ref().is_some_and(|header| {
+        header.version >= 7 && header.key_id == creds.key_id
+    });
+    let same_header = same_key
+        && old_header.as_ref().is_some_and(|header| {
+            header.box_id == creds.box_id
+                && header.slots == creds.access
+                && header.recovery == creds.recovery
+        });
+    let box_id = creds.box_id.clone();
     let old_reader = vault.reader.clone();
     let old_path = path.to_path_buf();
-    if same_key {
-        if let Some(layout @ Layout::V6 { .. }) = &layout {
+    if same_key && same_header {
+        if let Some(layout @ Layout::V7 { .. }) = &layout {
             if !needs_compaction(path, layout, vault) {
                 write_append(path, vault, creds, layout, files, notes)?;
                 return Ok(box_id);

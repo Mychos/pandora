@@ -27,6 +27,8 @@ pub enum OpKind {
     Unlock,
     ChangePassword,
     EnrolKey,
+    AddAccess,
+    RevokeAccess,
 }
 
 #[allow(clippy::large_enum_variant)] // the vault rides out of the worker once
@@ -34,6 +36,8 @@ pub enum OpOutcome {
     Entered(PathBuf, Credentials, Vault, String),
     PasswordChanged(PathBuf, Credentials, bool),
     KeyChanged(PathBuf, Credentials, bool),
+    AccessAdded(PathBuf, Credentials, String, String),
+    AccessRevoked(PathBuf, Credentials, String),
 }
 
 #[derive(Clone)]
@@ -681,6 +685,8 @@ impl App {
             ("change_new", "new password (min 12)", true),
             ("change_confirm", "confirm new", true),
             ("change_keyfile", "keyfile (if this box uses one)", false),
+            ("access_name", "name (e.g. Ana)", false),
+            ("access_password", "password for this person (min 12)", true),
             (
                 "key_password",
                 "master password (needed to re-derive the box)",
@@ -977,6 +983,7 @@ impl App {
             "change_new",
             "change_confirm",
             "key_password",
+            "access_password",
             "share_passphrase",
         ] {
             self.set_field(key, "", window, cx);
@@ -1068,7 +1075,12 @@ impl App {
         }
         if matches!(
             self.op_kind,
-            Some(OpKind::ChangePassword | OpKind::EnrolKey)
+            Some(
+                OpKind::ChangePassword
+                    | OpKind::EnrolKey
+                    | OpKind::AddAccess
+                    | OpKind::RevokeAccess
+            )
         ) {
             return Some(t("Working…").to_owned());
         }

@@ -1,7 +1,7 @@
 use gpui::Context;
 
 use crate::shell::views::state::{App, OpKind, OpOutcome};
-use pandora_core::vault::store::{self, Credentials};
+use pandora_core::vault::store;
 
 use super::*;
 impl App {
@@ -35,7 +35,8 @@ impl App {
                             .to_owned()
                     })?;
                     let keeps = opened.needs_keyfile().unwrap_or(false);
-                    let creds = Credentials::rekey_with(
+                    let creds = store::rotate(
+                        &opened,
                         &password,
                         keyfile.as_deref().map(|k| k.as_slice()).filter(|_| keeps),
                         enrol.then_some(answer.as_slice()),

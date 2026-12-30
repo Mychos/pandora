@@ -107,6 +107,44 @@ impl App {
                     Err(error) => self.fail(error),
                 }
             }
+            Ok(OpOutcome::AccessAdded(path, creds, slot_id, name)) => {
+                let still_open =
+                    if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                        s.vault.name_access(&slot_id, &name);
+                        true
+                    } else {
+                        false
+                    };
+                if !still_open {
+                    self.fail("That box left the screen — nothing changed");
+                } else {
+                    match self.queue_credentials(path, creds, t("New password added").to_owned()) {
+                        Ok(()) => self.op_kind = Some(OpKind::AddAccess),
+                        Err(error) => self.fail(error),
+                    }
+                }
+            }
+            Ok(OpOutcome::AccessRevoked(path, creds, slot_id)) => {
+                let still_open =
+                    if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                        s.vault.forget_access(&slot_id);
+                        true
+                    } else {
+                        false
+                    };
+                if !still_open {
+                    self.fail("That box left the screen — nothing changed");
+                } else {
+                    match self.queue_credentials(
+                        path,
+                        creds,
+                        t("Password removed — the box was re-encrypted").to_owned(),
+                    ) {
+                        Ok(()) => self.op_kind = Some(OpKind::RevokeAccess),
+                        Err(error) => self.fail(error),
+                    }
+                }
+            }
             Err(error) => self.fail(error),
         }
         true

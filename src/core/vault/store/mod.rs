@@ -1,7 +1,8 @@
-//! The v4 file: fixed header, chunked records, authenticated manifest. The public
+//! The v7 file: fixed header, chunked records, authenticated manifest. The public
 //! side of it — paths, credentials, open and save — is here; the header contract is
 //! in `header`, the atomic file writes in `atomic`, and the chunked writer in `write`.
 
+mod access;
 mod atomic;
 mod header;
 mod manifest;
@@ -10,6 +11,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+pub use access::{Access, Kind as AccessKind, MAX_SLOTS};
 pub use atomic::{
     clear_legacy_stash, forget_stash, prefix_digest, private_sink, stash, stash_path, write_atomic,
     write_private,
@@ -17,22 +19,19 @@ pub use atomic::{
 pub use write::save;
 
 use crate::vault::codec;
-use crate::vault::container::COMMIT_BLOCK;
+use crate::vault::container::{COMMIT_BLOCK, HEADER_BLOCK, V7_HEADER_BLOCK};
 use crate::vault::crypto::{self, KdfParams, Key};
 use crate::vault::model::Vault;
 use crate::vault::Failure;
 use atomic::{parent_of, snapshot, sync_dir};
-use header::{
-    commit_block, decrypt_manifest, header, read_header, read_layout, Commit, KdfHeader, Layout,
-    V4Header,
-};
+use header::{commit_block, decrypt_manifest, read_header, read_layout, Commit, Header, Layout};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
-pub const CURRENT_VERSION: u32 = 6;
+pub const CURRENT_VERSION: u32 = 7;
 
 /// A second factor that answers a challenge: the YubiKey's HMAC-SHA1 response. It is a
 /// parameter rather than a call so a test can derive with an answer no hardware gives.
@@ -47,16 +46,24 @@ pub const EXT: &str = "pandora";
 
 const KEYFILE_MAX: u64 = 8 * 1024 * 1024;
 
-/// The derived master key plus the header needed to re-encrypt on save.
+/// The box key plus the access slots needed to rewrap it and write the header.
 #[derive(Clone)]
 pub struct Credentials {
     pub key: Key,
-    header: KdfHeader,
-    /// The recovery slot this box carries, kept across saves; a rekey drops it.
+    pub(super) box_id: String,
+    pub(super) key_id: String,
+    pub(super) access: Vec<Access>,
+    /// A v4-v6 printed recovery slot, kept until a code is made in v7 or the key
+    /// rotates. Its wrapped key cannot be resealed without the printed code.
     pub recovery: Option<crate::vault::recovery::Slot>,
+    active: Option<String>,
     /// `Some` when the KDF proved whether a keyfile was used; `None` when this
-    /// session ran none (biometric unlock). The file itself never records it.
+    /// session ran none (biometric or recovery-code unlock). Never in the file.
     keyfile: Option<bool>,
+}
+
+fn new_key_id() -> String {
+    crypto::digest(&crypto::random_bytes::<16>())
 }
 
 impl Credentials {
@@ -64,29 +71,152 @@ impl Credentials {
         self.keyfile
     }
 
+    pub fn access(&self) -> &[Access] {
+        &self.access
+    }
+
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
+    pub fn has_recovery(&self) -> bool {
+        self.recovery.is_some() || self.access.iter().any(Access::is_recovery)
+    }
+
     pub fn rekey(password: &str, keyfile: Option<&[u8]>) -> Result<Credentials, String> {
         Self::rekey_with(password, keyfile, None)
     }
 
-    /// Derive a new key from the password and whatever factors are enrolled. The order
-    /// is the contract: the keyfile's digest, then the key's response. A box enrolled
-    /// with a key and opened with one is derived the same way both times.
+    /// A whole new box key and one password slot: a fresh box, or a full rekey that
+    /// drops every other slot and the recovery code.
     pub fn rekey_with(
         password: &str,
         keyfile: Option<&[u8]>,
         response: Option<&[u8]>,
     ) -> Result<Credentials, String> {
-        let salt = crypto::random_bytes::<{ crypto::SALT_LEN }>();
-        let params = KdfParams::default();
+        let key: Key = Zeroizing::new(crypto::random_bytes::<{ crypto::KEY_LEN }>());
+        let box_id = codec::encode(&crypto::random_bytes::<16>());
         let secret = crypto::material(password, &secrets(keyfile, response));
-        let key = crypto::derive_key(&secret, &salt, &params)?;
+        let slot = Access::from_secret(AccessKind::Password, &secret, &key, &box_id)?;
+        let active = slot.id.clone();
         Ok(Credentials {
             key,
-            header: header(&params, &salt),
+            box_id,
+            key_id: new_key_id(),
+            access: vec![slot],
             recovery: None,
+            active: Some(active),
             keyfile: Some(keyfile.is_some()),
         })
     }
+}
+
+/// Add another password to an unlocked box. No chunk is touched; the next save
+/// rewrites the header and manifest under the same key.
+pub fn add_password(creds: &mut Credentials, password: &str) -> Result<String, String> {
+    let count = creds.access.len() + usize::from(creds.recovery.is_some());
+    if count >= MAX_SLOTS {
+        return Err(format!("this box already has {MAX_SLOTS} access keys"));
+    }
+    let secret = crypto::material(password, &[]);
+    let slot = Access::from_secret(AccessKind::Password, &secret, &creds.key, &creds.box_id)?;
+    let id = slot.id.clone();
+    creds.access.push(slot);
+    Ok(id)
+}
+
+/// Change the password of the active slot and rotate the box key. Every other slot
+/// and recovery code is resealed to the new key, so they keep working untouched.
+pub fn rotate(
+    creds: &Credentials,
+    password: &str,
+    keyfile: Option<&[u8]>,
+    response: Option<&[u8]>,
+) -> Result<Credentials, String> {
+    let active = creds.active.as_deref().ok_or_else(|| {
+        crate::shared::i18n::t("unlock with the password to change it").to_owned()
+    })?;
+    let index = creds
+        .access
+        .iter()
+        .position(|slot| slot.id == active)
+        .ok_or_else(|| {
+            crate::shared::i18n::t("unlock with the password to change it").to_owned()
+        })?;
+    if !creds.access[index].is_password() {
+        return Err(crate::shared::i18n::t("unlock with the password to change it").to_owned());
+    }
+    let key: Key = Zeroizing::new(crypto::random_bytes::<{ crypto::KEY_LEN }>());
+    let secret = crypto::material(password, &secrets(keyfile, response));
+    let mut access = Vec::with_capacity(creds.access.len());
+    for (at, slot) in creds.access.iter().enumerate() {
+        if at == index {
+            access.push(Access::from_secret_with_id(
+                AccessKind::Password,
+                slot.id.clone(),
+                &secret,
+                &key,
+                &creds.box_id,
+            )?);
+        } else {
+            let mut other = slot.clone();
+            other.reseal(&key, &creds.box_id)?;
+            access.push(other);
+        }
+    }
+    Ok(Credentials {
+        key,
+        box_id: creds.box_id.clone(),
+        key_id: new_key_id(),
+        access,
+        recovery: None,
+        active: creds.active.clone(),
+        keyfile: Some(keyfile.is_some()),
+    })
+}
+
+/// Remove one access slot and rotate the box key, re-encrypting every chunk on the
+/// next save. The remaining slots and recovery codes are resealed to the new key.
+pub fn revoke(creds: &Credentials, slot_id: &str) -> Result<Credentials, String> {
+    let index = creds
+        .access
+        .iter()
+        .position(|slot| slot.id == slot_id)
+        .ok_or_else(|| crate::shared::i18n::t("that access key is not on this box").to_owned())?;
+    if creds.active.as_deref() == Some(slot_id) {
+        return Err(crate::shared::i18n::t(
+            "that is the password this session uses — change it instead",
+        )
+        .to_owned());
+    }
+    let left = creds
+        .access
+        .iter()
+        .enumerate()
+        .filter(|(at, slot)| *at != index && slot.is_password())
+        .count();
+    if left == 0 {
+        return Err(crate::shared::i18n::t("a box needs at least one password").to_owned());
+    }
+    let key: Key = Zeroizing::new(crypto::random_bytes::<{ crypto::KEY_LEN }>());
+    let mut access = Vec::with_capacity(creds.access.len() - 1);
+    for (at, slot) in creds.access.iter().enumerate() {
+        if at == index {
+            continue;
+        }
+        let mut other = slot.clone();
+        other.reseal(&key, &creds.box_id)?;
+        access.push(other);
+    }
+    Ok(Credentials {
+        key,
+        box_id: creds.box_id.clone(),
+        key_id: new_key_id(),
+        access,
+        recovery: None,
+        active: creds.active.clone(),
+        keyfile: creds.keyfile,
+    })
 }
 
 /// Where prefs, recents and the default box live. Android has no `dirs`: it hands
@@ -217,26 +347,17 @@ pub fn create(
     password: &str,
     keyfile: Option<&[u8]>,
 ) -> Result<(Credentials, Vault), String> {
-    let salt = crypto::random_bytes::<{ crypto::SALT_LEN }>();
-    let params = KdfParams::default();
-    let secret = crypto::keyed(password, keyfile);
-    let key = crypto::derive_key(&secret, &salt, &params)?;
     let mut vault = Vault::new(name);
-    let creds = Credentials {
-        key,
-        header: header(&params, &salt),
-        recovery: None,
-        keyfile: Some(keyfile.is_some()),
-    };
+    let creds = Credentials::rekey(password, keyfile)?;
     save(path, &mut vault, &creds)?;
     Ok((creds, vault))
 }
 
-/// The v4 header of `path`, or an error when the file is missing or not v4.
-fn require_header(path: &Path) -> Result<V4Header, String> {
+/// The v7 header of `path`, or an error when the file is missing or not ours.
+fn require_header(path: &Path) -> Result<Header, String> {
     match read_header(path)? {
         Some(header) => Ok(header),
-        None if path.exists() => Err("not a Pandora v4 box".to_owned()),
+        None if path.exists() => Err("not a Pandora box".to_owned()),
         None => Err(format!("cannot read box: {} not found", path.display())),
     }
 }
@@ -278,24 +399,10 @@ pub fn open_with(
 ) -> Result<(Credentials, Vault), String> {
     clear_legacy_stash(path);
     let header = require_header(path)?;
-    let salt = codec::decode(&header.kdf.salt)?;
-    let params = KdfParams {
-        m_cost: header.kdf.m_cost,
-        t_cost: header.kdf.t_cost,
-        p_cost: header.kdf.p_cost,
-    };
     // The password first: a box with no key opens without touching one, and a key
     // plugged in for something else costs a frame rather than a touch.
     for (attempt, used_keyfile) in attempts(keyfile, None) {
-        if let Some(found) = derive_into(
-            path,
-            &header,
-            &salt,
-            &params,
-            password,
-            &attempt,
-            used_keyfile,
-        ) {
+        if let Some(found) = derive_into(path, &header, password, &attempt, used_keyfile) {
             return Ok(found);
         }
     }
@@ -305,44 +412,90 @@ pub fn open_with(
     };
     let response = factor.respond(&crate::shared::yubikey::challenge(&header.box_id))?;
     for (attempt, used_keyfile) in with_response(keyfile, &response) {
-        if let Some(found) = derive_into(
-            path,
-            &header,
-            &salt,
-            &params,
-            password,
-            &attempt,
-            used_keyfile,
-        ) {
+        if let Some(found) = derive_into(path, &header, password, &attempt, used_keyfile) {
             return Ok(found);
         }
     }
     Err(Failure::Wrong.to_string())
 }
 
-/// One derivation and the one question it answers: does this material open the box?
-#[allow(clippy::too_many_arguments)] // the derivation's own inputs, already read
+/// One password attempt against every slot: v7 wraps its box key per slot, while
+/// v4-v6 derive the box key straight from the password and are converted to a slot
+/// on the way out.
 fn derive_into(
     path: &Path,
-    header: &V4Header,
-    salt: &[u8],
-    params: &KdfParams,
+    header: &Header,
     password: &str,
     attempt: &[&[u8]],
     used_keyfile: bool,
 ) -> Option<(Credentials, Vault)> {
     let secret = crypto::material(password, attempt);
-    let key = crypto::derive_key(&secret, salt, params).ok()?;
+    if header.version >= 7 {
+        for slot in header.slots.iter().filter(|slot| slot.is_password()) {
+            let Ok(key) = slot.open(&secret, &header.box_id) else {
+                continue;
+            };
+            let Ok(vault) = decrypt_manifest(path, header, &key) else {
+                continue;
+            };
+            let creds = Credentials {
+                key,
+                box_id: header.box_id.clone(),
+                key_id: header.key_id.clone(),
+                access: header.slots.clone(),
+                recovery: header.recovery.clone(),
+                active: Some(slot.id.clone()),
+                keyfile: Some(used_keyfile),
+            };
+            return Some((creds, vault));
+        }
+        return None;
+    }
+    let salt = codec::decode(&header.kdf.salt).ok()?;
+    let params = KdfParams {
+        m_cost: header.kdf.m_cost,
+        t_cost: header.kdf.t_cost,
+        p_cost: header.kdf.p_cost,
+    };
+    let key = crypto::derive_key(&secret, &salt, &params).ok()?;
     let vault = decrypt_manifest(path, header, &key).ok()?;
-    Some((
-        Credentials {
-            key,
-            header: header.kdf.clone(),
-            recovery: header.recovery.clone(),
-            keyfile: Some(used_keyfile),
-        },
-        vault,
-    ))
+    let creds = migrated(
+        header,
+        key,
+        Some(used_keyfile),
+        header.recovery.clone(),
+        true,
+    )?;
+    Some((creds, vault))
+}
+
+/// Lift a v4-v6 box: its password KDF becomes a v7 slot whose wrapping key is the
+/// box key it already derives, so the same password still opens it.
+fn migrated(
+    header: &Header,
+    key: Key,
+    keyfile: Option<bool>,
+    recovery: Option<crate::vault::recovery::Slot>,
+    active: bool,
+) -> Option<Credentials> {
+    let slot = Access::from_kek(
+        AccessKind::Password,
+        header.kdf.clone(),
+        &key,
+        &key,
+        &header.box_id,
+    )
+    .ok()?;
+    let active = active.then(|| slot.id.clone());
+    Some(Credentials {
+        key,
+        box_id: header.box_id.clone(),
+        key_id: new_key_id(),
+        access: vec![slot],
+        recovery,
+        active,
+        keyfile,
+    })
 }
 
 /// The material a box may have been written with when it never enrolled a key: the
@@ -379,19 +532,76 @@ fn secrets<'a>(keyfile: Option<&'a [u8]>, response: Option<&'a [u8]>) -> Vec<&'a
 /// whether there is one; a box without a slot says so, and the wrong code is the tag
 /// refusing the key it unwrapped.
 pub fn open_with_code(path: &Path, code: &str) -> Result<(Credentials, Vault), String> {
+    clear_legacy_stash(path);
     let header = require_header(path)?;
-    let slot = header
-        .recovery
-        .as_ref()
-        .ok_or_else(|| crate::shared::i18n::t("this box has no recovery code").to_owned())?;
-    let key = crate::vault::recovery::unwrap(slot, code, &header.box_id)?;
-    open_keyed(path, key)
+    let has_slots = header.slots.iter().any(Access::is_recovery);
+    if header.recovery.is_none() && !has_slots {
+        return Err(crate::shared::i18n::t("this box has no recovery code").to_owned());
+    }
+    let secret = crate::vault::recovery::code_bytes(code)?;
+    if header.version >= 7 {
+        for slot in header.slots.iter().filter(|slot| slot.is_recovery()) {
+            let Ok(key) = slot.open(&secret, &header.box_id) else {
+                continue;
+            };
+            let Ok(vault) = decrypt_manifest(path, &header, &key) else {
+                continue;
+            };
+            return Ok((
+                Credentials {
+                    key,
+                    box_id: header.box_id.clone(),
+                    key_id: header.key_id.clone(),
+                    access: header.slots.clone(),
+                    recovery: header.recovery.clone(),
+                    active: Some(slot.id.clone()),
+                    keyfile: None,
+                },
+                vault,
+            ));
+        }
+    }
+    if let Some(legacy) = &header.recovery {
+        if let Ok(key) = crate::vault::recovery::unwrap(legacy, code, &header.box_id) {
+            if let Ok(vault) = decrypt_manifest(path, &header, &key) {
+                let creds = if header.version >= 7 {
+                    Credentials {
+                        key,
+                        box_id: header.box_id.clone(),
+                        key_id: header.key_id.clone(),
+                        access: header.slots.clone(),
+                        recovery: header.recovery.clone(),
+                        active: None,
+                        keyfile: None,
+                    }
+                } else {
+                    migrated(&header, key, None, header.recovery.clone(), false)
+                        .ok_or_else(|| Failure::Wrong.to_string())?
+                };
+                return Ok((creds, vault));
+            }
+        }
+    }
+    Err(crate::shared::i18n::t("that code does not open this box").to_owned())
 }
 
-/// Put a recovery slot on a box: the key it already holds, wrapped under a new code.
-/// The box is written by the caller, which is where the new header is made.
-pub fn set_recovery(creds: &mut Credentials, code: &str, box_id: &str) -> Result<(), String> {
-    creds.recovery = Some(crate::vault::recovery::wrap(&creds.key, code, box_id)?);
+/// Put a recovery slot on a box: the box key sealed to a fresh recovery keypair
+/// whose private half is wrapped under the printed code. Making a new code replaces
+/// every older recovery slot.
+pub fn set_recovery(creds: &mut Credentials, code: &str, _box_id: &str) -> Result<(), String> {
+    let secret = crate::vault::recovery::code_bytes(code)?;
+    let others = creds
+        .access
+        .iter()
+        .filter(|slot| !slot.is_recovery())
+        .count();
+    if others + 1 > MAX_SLOTS {
+        return Err(format!("this box already has {MAX_SLOTS} access keys"));
+    }
+    let slot = Access::from_secret(AccessKind::Recovery, &secret, &creds.key, &creds.box_id)?;
+    creds.access.retain(|slot| !slot.is_recovery());
+    creds.access.push(slot);
+    creds.recovery = None;
     Ok(())
 }
 
@@ -401,15 +611,21 @@ pub fn open_keyed(path: &Path, key: Key) -> Result<(Credentials, Vault), String>
     clear_legacy_stash(path);
     let header = require_header(path)?;
     let vault = decrypt_manifest(path, &header, &key)?;
-    Ok((
+    let creds = if header.version >= 7 {
         Credentials {
             key,
-            header: header.kdf,
-            recovery: header.recovery,
+            box_id: header.box_id.clone(),
+            key_id: header.key_id.clone(),
+            access: header.slots.clone(),
+            recovery: header.recovery.clone(),
+            active: None,
             keyfile: None,
-        },
-        vault,
-    ))
+        }
+    } else {
+        migrated(&header, key, None, header.recovery.clone(), false)
+            .ok_or_else(|| Failure::Wrong.to_string())?
+    };
+    Ok((creds, vault))
 }
 
 /// Reload the vault from disk using an already-derived key (no KDF run).
@@ -448,31 +664,35 @@ pub fn adopt(
     load(path, creds)
 }
 
-/// Whether the box can go back one step: a full-rewrite stash or two v6 commits.
+/// Whether the box can go back one step: a full-rewrite stash or two commits.
 pub fn has_backup(path: &Path) -> bool {
     if stash_path(path).is_file() {
         return true;
     }
-    matches!(
-        read_layout(path),
-        Ok(Some(Layout::V6 { slots, .. })) if slots.iter().flatten().count() >= 2
-    )
+    match read_layout(path) {
+        Ok(Some(Layout::V6 { slots, .. } | Layout::V7 { slots, .. })) => {
+            slots.iter().flatten().count() >= 2
+        }
+        _ => false,
+    }
 }
 
 /// Put the box back one version: the copy a rewrite or adopt stashed beside its
-/// data when there is one, else the older v6 commit slot.
+/// data when there is one, else the older commit slot.
 pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
     let stash = stash_path(path);
     if stash.is_file() {
         let bytes = fs::read(&stash).map_err(|e| format!("Cannot read backup: {e}"))?;
         return adopt(path, &bytes, creds, None);
     }
-    if let Ok(Some(Layout::V6 {
-        header,
-        slots,
-        active,
-    })) = read_layout(path)
-    {
+    if let Ok(Some(layout)) = read_layout(path) {
+        let (header_offset, slots, active, recovery) = match &layout {
+            Layout::V6 { slots, active, .. } => (HEADER_BLOCK, slots, *active, true),
+            Layout::V7 { slots, active, .. } => (V7_HEADER_BLOCK, slots, *active, false),
+            Layout::Legacy(_) => {
+                return Err("There is no previous version beside this box".to_owned())
+            }
+        };
         let previous = (0..2).find(|slot| {
             *slot != active
                 && slots[*slot]
@@ -482,15 +702,7 @@ pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
         });
         if let Some(index) = previous {
             let prev = slots[index].as_ref().expect("checked above");
-            let view = V4Header {
-                version: header.version,
-                kdf: header.kdf.clone(),
-                box_id: header.box_id.clone(),
-                manifest_offset: prev.manifest_offset,
-                manifest_len: prev.manifest_len,
-                manifest_nonce: prev.manifest_nonce.clone(),
-                recovery: prev.recovery.clone(),
-            };
+            let view = layout.view_of(index).expect("previous commit exists");
             let vault = decrypt_manifest(path, &view, &creds.key)?;
             let next = slots[active]
                 .as_ref()
@@ -503,7 +715,7 @@ pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
                 prev.manifest_offset,
                 prev.manifest_len,
                 prev.manifest_nonce.clone(),
-                prev.recovery.clone(),
+                if recovery { prev.recovery.clone() } else { None },
             );
             let block = commit_block(&commit)?;
             let mut file = fs::OpenOptions::new()
@@ -511,7 +723,7 @@ pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
                 .open(path)
                 .map_err(|e| format!("Cannot write box: {e}"))?;
             file.seek(SeekFrom::Start(
-                (crate::vault::container::HEADER_BLOCK + index * COMMIT_BLOCK) as u64,
+                (header_offset + index * COMMIT_BLOCK) as u64,
             ))
             .map_err(|e| format!("Cannot write box: {e}"))?;
             file.write_all(&block)

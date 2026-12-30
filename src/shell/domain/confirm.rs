@@ -9,4 +9,5 @@ pub enum Confirm {
     ExportCsv { neutral: bool },
     ExportFile { id: String, neutral: bool },
     GithubErase,
+    RevokeAccess(String),
 }

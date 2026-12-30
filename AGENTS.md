@@ -451,19 +451,29 @@ unlock until the prompt has been ported and tested on a device.
 
 ## Vault format
 
-A vault is one portable file. v6 is an immutable 4 KiB header, two 4 KiB commit slots,
+A vault is one portable file. v7 is an immutable 16 KiB header, two 4 KiB commit slots,
 1 MiB encrypted chunks and an encrypted compressed manifest appended to the data area.
-v4 and v5 still open and are lifted to v6 on the next save; an older container is
+v4, v5 and v6 still open and are lifted to v7 on the next save; an older container is
 refused.
 
-- `CURRENT_VERSION` is 6. Block 0 is `PANDORA6\n` plus the immutable JSON header (KDF
-  and random `box_id`). Blocks 1 and 2 are alternating commit slots: generation,
-  manifest offset/length/nonce, optional recovery slot and a checksum, padded to
-  4 KiB. The manifest's AEAD tag authenticates the header fields, so KDF, box id and
-  recovery cannot be changed under the ciphertext. A torn slot fails its checksum and
-  the other slot still opens the box. Changing what the header covers means a new
-  version, not an edit; v4 and v5 keep their own frozen AAD (`pandora4|…`,
-  `pandora5|…`).
+- `CURRENT_VERSION` is 7. Block 0 is `PANDORA7\n` plus the immutable JSON header
+  (`box_id`, random `key_id`, up to 16 access slots and any v4-v6 recovery slot still
+  being carried). The two 4 KiB commit slots after it carry generation, manifest
+  offset/length/nonce and a checksum. The manifest's AEAD tag authenticates the header
+  fields and every access slot, so they cannot be changed under the ciphertext. A torn
+  slot fails its checksum and the other slot still opens the box. Changing what the
+  header covers means a new version, not an edit; v4-v6 keep their frozen AAD.
+- **An access slot is an X25519 keypair.** The private key is wrapped with Argon2id
+  over the person's password (or a recovery code), and the box key is sealed to the
+  public key (`vault/store/access.rs`). `store::open` tries every password slot;
+  `store::add_password` adds one without touching chunks. `store::rotate` changes the
+  active password, and `store::revoke` removes another slot; both generate a fresh
+  random box key, re-encrypt every chunk, and reseal the box key to every remaining
+  slot (recovery included), so the remaining passwords keep working and old copies
+  stop opening the new bytes. A password change still drops the stash and clears the
+  old commit slot; the mirror history caveat remains. Labels live in the encrypted
+  payload (`Vault::access`), never in the header. A v6 box gets a password slot from
+  its old KDF and box key on open, so its password still opens the lifted box.
 - A file or note body lives in one or more chunks outside the manifest. Each chunk is
   XChaCha20-Poly1305 with its own random nonce; its AAD binds the box id, the record
   id and kind, the chunk index, the chunk count and the plaintext length, so a chunk
@@ -479,8 +489,10 @@ refused.
   sealing.
 - A file picked or dropped on the desktop stays where it is as a pending path until the save chunks it; a phone picker copy is moved to the app's staging
   folder, chunked on save and then removed. Nothing is read into memory whole.
-- Password rotation re-encrypts every chunk: the writer notices the KDF changed and
-  reads the old records through the old reader before writing with the new key.
+- Password rotation and revocation re-encrypt every chunk: the writer notices the
+  `key_id` changed and reads the old records through the old reader before writing
+  with the new key. A header-only slot change (add password, new recovery code) is a
+  full rewrite with the same key, copying chunks instead of decrypting them.
 - The plaintext payload is **four collections**: `folders`, `logins`, `drive` and
   `otps` — plus `trash`, the records deleted but not erased. `trash` holds `Trashed`,
   the owned mirror of `Any` with the place each record held, so a restore puts a drive
@@ -514,11 +526,11 @@ refused.
   pattern: a vault nobody gave a rule to writes the payload it always did, and
   `an_empty_box_writes_no_empty_collection` guards the rest.
 - **The container header and its AAD are versioned.** Changing `KdfHeader`, `box_id`,
-  the commit fields or anything `v4_aad` covers means a new version, not an edit. A
-  payload-only change never bumps the version. The recovery slot (`recovery`: salt +
-  nonce + wrapped box key) rides in the commit slot; a rekey drops it, because what it
-  wraps is the key being replaced (`features/auth/logic.rs`). The v4 and v5 headers and
-  AADs stay frozen so old boxes still open.
+  the commit fields or anything `aad` covers means a new version, not an edit. A
+  payload-only change never bumps the version. The old recovery slot (`recovery`: salt
+  + nonce + wrapped box key) still rides in a v6 commit or a v7 header until a new
+  code is made or the key rotates; v7 recovery codes are normal access slots and
+  survive rotation. The v4-v6 headers and AADs stay frozen so old boxes still open.
 - **A second factor is not a header field.** The keyfile slot already is one: a
   secret handed to `crypto::material` before derivation, with the AEAD tag deciding
   which secret opened the box. A YubiKey's challenge-response goes in that slot beside
@@ -533,7 +545,7 @@ refused.
   copied through `private_file`, never `fs::copy` so a box somebody left at 0644 does
   not get a second world-readable copy). It is reused by the next full rewrite; an
   incremental save deletes it because the older commit slot already holds the previous
-  version. `store::restore` prefers the stash, then the older v6 commit slot, and
+  version. `store::restore` prefers the stash, then the older commit slot, and
   commits it so a restore can be taken back. A **password change drops that copy**
   (`store::forget_stash`), because what it holds is sealed with the key the change just
   replaced. Rotation does not reach further than this machine: see the mirror section
