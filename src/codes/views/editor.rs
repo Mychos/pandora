@@ -1,3 +1,4 @@
+use gpui::InteractiveElement as _;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use pandora_core::shared::i18n::t;
 use pandora_core::vault::model::now_secs;
@@ -32,6 +33,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
     let id_copy = id.clone();
     let id_del = id.clone();
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
+    let shift = if compact { 0.0 } else { 7.0 };
     let code_block: AnyElement = match &row.code {
         Some((code, countdown)) => div()
             .flex()
@@ -48,16 +50,20 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
             ))
             .child(ui::text(countdown.clone(), 12.5, p.faint))
             .child(div().flex_1())
-            .child(ui::icon_button(
-                "otp-copy",
-                Icon::Copy,
-                p.muted,
-                15.0,
-                28.0,
-                true,
-                "Copy code",
-                cx.listener(move |this, _, _, cx| this.copy_code(&id_copy, cx)),
-            ))
+            .child(
+                ui::icon_button(
+                    "otp-copy",
+                    Icon::Copy,
+                    p.muted,
+                    15.0,
+                    28.0,
+                    true,
+                    "Copy code",
+                    cx.listener(move |this, _, _, cx| this.copy_code(&id_copy, cx)),
+                )
+                .debug_selector(|| "otp-copy".to_owned())
+                .mr(px(-shift)),
+            )
             .into_any_element(),
         None => ui::hint(t("Invalid TOTP secret or URI")).into_any_element(),
     };
@@ -77,7 +83,9 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
             }
             cx.notify();
         }),
-    );
+    )
+    .debug_selector(|| "otp-close".to_owned());
+    let close = if compact { close } else { close.mr(px(-10.0)) };
     let otp_icon = theme::icon(
         Icon::RefreshCw,
         15.0,
@@ -138,6 +146,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .mr(px(-shift))
                         .child(ui::icon_button(
                             "otp-reveal",
                             if masked { Icon::Eye } else { Icon::EyeOff },
@@ -151,31 +160,31 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
                                     .update(cx, |state, cx| state.toggle_masked(window, cx));
                             },
                         ))
-                        .child(ui::icon_button(
-                            "otp-copy-secret",
-                            Icon::Copy,
-                            p.muted,
-                            15.0,
-                            28.0,
-                            true,
-                            "Copy secret",
-                            cx.listener(|this, _, _, cx| {
-                                let val = this.field_value("otp_secret", cx);
-                                this.copy_text(&val, cx);
-                                this.set_status("Copied to clipboard", StatusKind::Saved);
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            ui::icon_button(
+                                "otp-copy-secret",
+                                Icon::Copy,
+                                p.muted,
+                                15.0,
+                                28.0,
+                                true,
+                                "Copy secret",
+                                cx.listener(|this, _, _, cx| {
+                                    let val = this.field_value("otp_secret", cx);
+                                    this.copy_text(&val, cx);
+                                    this.set_status("Copied to clipboard", StatusKind::Saved);
+                                    cx.notify();
+                                }),
+                            )
+                            .debug_selector(|| "otp-copy-secret".to_owned()),
+                        ),
                 ),
         )
         .child(div().h(px(4.0)))
         .child(code_block)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .pt(px(4.0))
-                .child(ui::icon_button(
+            div().flex().items_center().justify_end().pt(px(4.0)).child(
+                ui::icon_button(
                     "otp-delete",
                     Icon::Trash,
                     p.error,
@@ -190,7 +199,10 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
                         }
                         cx.notify();
                     }),
-                )),
+                )
+                .debug_selector(|| "otp-delete".to_owned())
+                .mr(px(-shift)),
+            ),
         );
     Some(ui::overlay(
         "otp-modal",

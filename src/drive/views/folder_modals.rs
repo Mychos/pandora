@@ -1,3 +1,4 @@
+use gpui::InteractiveElement as _;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use pandora_core::shared::i18n::t;
 
@@ -105,59 +106,54 @@ pub fn folder_modals(app: &mut App, window: &mut Window, cx: &mut Context<App>) 
             ))
             .child(ui::field(&state, false))
             .child({
-                let row = div()
+                let shift = if ui::compact() { 0.0 } else { 7.0 };
+                div()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(8.0))
-                    .child(ui::icon_button(
-                        "folder-delete",
-                        Icon::Trash,
-                        p.error,
-                        16.0,
-                        28.0,
+                    .w_full()
+                    .child(ui::button(
+                        "folder-edit-cancel",
+                        t("Cancel"),
+                        None,
+                        ui::Kind::Secondary,
                         true,
-                        "Delete",
-                        cx.listener(move |this, _, _, cx| {
-                            this.confirm = Some(Confirm::Folder(id_del.clone()));
+                        cx.listener(|this, _, _, cx| {
                             if let Some(s) = this.boxes.session.as_mut() {
                                 s.editing_folder = None;
                             }
                             cx.notify();
                         }),
                     ))
+                    .child(ui::button(
+                        "folder-edit-save",
+                        t("Save"),
+                        None,
+                        ui::Kind::Primary,
+                        true,
+                        cx.listener(|this, _, window, cx| this.confirm_edit_folder(window, cx)),
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(ui::button(
-                                "folder-edit-cancel",
-                                t("Cancel"),
-                                None,
-                                ui::Kind::Secondary,
-                                true,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(s) = this.boxes.session.as_mut() {
-                                        s.editing_folder = None;
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(ui::button(
-                                "folder-edit-save",
-                                t("Save"),
-                                None,
-                                ui::Kind::Primary,
-                                true,
-                                cx.listener(|this, _, window, cx| {
-                                    this.confirm_edit_folder(window, cx)
-                                }),
-                            )),
-                    );
-                if ui::compact() {
-                    div().flex().flex_col().gap(px(8.0)).w_full().child(row)
-                } else {
-                    row.w_full().justify_between()
-                }
+                        ui::icon_button(
+                            "folder-delete",
+                            Icon::Trash,
+                            p.error,
+                            16.0,
+                            28.0,
+                            true,
+                            "Delete",
+                            cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::Folder(id_del.clone()));
+                                if let Some(s) = this.boxes.session.as_mut() {
+                                    s.editing_folder = None;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .debug_selector(|| "folder-delete".to_owned())
+                        .mr(px(-shift)),
+                    )
             });
         out.push(ui::overlay(
             "edit-folder",

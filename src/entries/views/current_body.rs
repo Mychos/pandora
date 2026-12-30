@@ -318,6 +318,7 @@ pub(super) fn current_body(
                         cx.notify();
                     }),
                 )
+                .debug_selector(|| "entry-delete".to_owned())
                 .mr(px(-shift)),
             ),
         );

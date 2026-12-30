@@ -129,6 +129,8 @@ pub(super) fn editor(
 
     let id_move = id.clone();
     let compact = ui::compact();
+    let shift = if compact { 0.0 } else { 7.0 };
+    let head_shift = if compact { 0.0 } else { 9.0 };
     let viewport_width = window.viewport_size().width.as_f32();
     let content_width = if modal {
         modal_width(viewport_width)
@@ -209,6 +211,7 @@ pub(super) fn editor(
                             .flex()
                             .items_center()
                             .gap(px(6.0))
+                            .mr(px(-head_shift))
                             .child(move_button)
                             .child(close_button),
                     ),
@@ -229,6 +232,7 @@ pub(super) fn editor(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .mr(px(-head_shift))
                     .child(move_button)
                     .child(close_button),
             )
@@ -736,7 +740,8 @@ pub(super) fn editor(
                         cx.notify();
                     }),
                 )
-                .debug_selector(|| "drive-delete".to_owned());
+                .debug_selector(|| "drive-delete".to_owned())
+                .mr(px(-shift));
                 div()
                     .flex()
                     .items_center()
@@ -811,7 +816,8 @@ pub(super) fn editor(
                         cx.notify();
                     }),
                 )
-                .debug_selector(|| "drive-delete".to_owned());
+                .debug_selector(|| "drive-delete".to_owned())
+                .mr(px(-shift));
                 div()
                     .flex()
                     .justify_end()

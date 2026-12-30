@@ -1404,7 +1404,20 @@ fn entry_modal_close_aligns_with_its_trailing_icons(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
     cx.run_until_parked();
     frame(cx);
-    let (path, vault) = box_with_login();
+    let (path, mut vault) = box_with_login();
+    let mut otp = Otp::new(1);
+    otp.id = "otp1".to_owned();
+    otp.name = "GitHub 2FA".to_owned();
+    otp.secret = Zeroizing::new("JBSWY3DPEHPK3PXP".to_owned());
+    vault.otps.push(otp);
+    let mut folder = pandora_core::vault::model::Folder::new("Docs", None, 1);
+    folder.id = "docs".to_owned();
+    vault.folders.push(folder);
+    let mut note = Note::new(1);
+    note.id = "note1".to_owned();
+    note.name = "Nota".to_owned();
+    note.body = Zeroizing::new("hola".to_owned());
+    vault.drive.push(Entry::Note(note));
     let creds = pandora_core::vault::store::Credentials::rekey("master-pass-123", None).unwrap();
     app.update(cx, |app, cx| {
         app.enter(creds, vault, path, cx);
@@ -1431,4 +1444,122 @@ fn entry_modal_close_aligns_with_its_trailing_icons(cx: &mut TestAppContext) {
         (panel.right() - close.right()).as_f32() <= 20.0,
         "the cross sits at the panel's right padding: {panel:?} {close:?}"
     );
+
+    let mut offsets = Vec::new();
+    let delete = cx.debug_bounds("entry-delete").expect("entry delete");
+    offsets.push(("entry", (panel.right() - delete.right()).as_f32()));
+
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.selected = None;
+        s.editing_folder = Some("docs".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    let panel = cx.debug_bounds("edit-folder-panel").expect("folder modal");
+    let delete = cx.debug_bounds("folder-delete").expect("folder delete");
+    offsets.push(("folder", (panel.right() - delete.right()).as_f32()));
+
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.editing_folder = None;
+        s.tab = Tab::Codes;
+        s.selected = Some("otp1".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    let panel = cx.debug_bounds("otp-modal-panel").expect("code modal");
+    let delete = cx.debug_bounds("otp-delete").expect("code delete");
+    offsets.push(("code", (panel.right() - delete.right()).as_f32()));
+    let copy = cx.debug_bounds("otp-copy").expect("code copy");
+    let secret_copy = cx.debug_bounds("otp-copy-secret").expect("secret copy");
+    let close = cx.debug_bounds("otp-close").expect("code close");
+    assert!(
+        (copy.right() - delete.right()).as_f32().abs() < 0.5
+            && (secret_copy.right() - delete.right()).as_f32().abs() < 0.5,
+        "the code's copy and delete icons share their trailing edge: {copy:?} {secret_copy:?} {delete:?}"
+    );
+    assert!(
+        ((close.right() - copy.right()).as_f32() - 3.0).abs() < 0.5,
+        "the code modal's cross lines up with its trailing icons: {close:?} {copy:?}"
+    );
+
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.selected = None;
+        s.tab = Tab::Drive;
+        s.editing_entry = Some("note1".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    let panel = cx.debug_bounds("drive-editor-panel").expect("note modal");
+    let delete = cx.debug_bounds("drive-delete").expect("note delete");
+    offsets.push(("note", (panel.right() - delete.right()).as_f32()));
+    let close = cx.debug_bounds("drive-close").expect("note close");
+    assert!(
+        ((close.right() - delete.right()).as_f32() - 2.0).abs() < 0.5,
+        "the note header's icons line up with the delete icon's strokes: {close:?} {delete:?}"
+    );
+
+    let (_, first) = offsets[0];
+    for (name, offset) in &offsets {
+        assert!(
+            (offset - first).abs() < 0.5,
+            "the delete icon sits in the same trailing corner in every editor: {offsets:?} ({name} differs)"
+        );
+    }
+
+    cx.simulate_resize(gpui::size(px(400.0), px(800.0)));
+    cx.run_until_parked();
+    frame(cx);
+    let check = |cx: &mut VisualTestContext, label: &str, icons: &[&'static str]| {
+        let edge = cx.update(|window, _| window.viewport_size().width) - px(14.0);
+        for selector in icons {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{label}: {selector} was not painted"));
+            assert!(
+                (bounds.right() - edge).as_f32().abs() < 0.5,
+                "{label}: {selector} sits flush with the compact trailing edge: {bounds:?} vs {edge:?}"
+            );
+        }
+    };
+    check(cx, "note", &["drive-delete", "drive-close"]);
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.editing_entry = None;
+        s.selected = Some("otp1".to_owned());
+        s.tab = Tab::Codes;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    check(
+        cx,
+        "code",
+        &["otp-delete", "otp-copy", "otp-copy-secret", "otp-close"],
+    );
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.selected = None;
+        s.editing_folder = Some("docs".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    check(cx, "folder", &["folder-delete"]);
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.editing_folder = None;
+        s.tab = Tab::Passwords;
+        s.view = pandora::entries::domain::View::Folders;
+        s.selected = Some("github".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    frame(cx);
+    check(cx, "entry", &["entry-delete", "entry-user-copy"]);
 }
