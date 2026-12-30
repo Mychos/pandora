@@ -4,8 +4,9 @@ Pandora uses one GPUI interface under `src/` across Linux, macOS,
 Windows and Android. The platform entries share `pandora::run` in `src/lib.rs`.
 Keep the vault and platform services in `src/core/` free of UI dependencies.
 
-A Linux build needs the ALSA headers the audio preview links against
-(`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora).
+A Linux build needs the ALSA and Fontconfig headers the audio preview and text
+stack link against (`libasound2-dev libfontconfig1-dev` on Debian/Ubuntu,
+`alsa-lib-devel fontconfig-devel` on Fedora).
 
 ## Commands
 

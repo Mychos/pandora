@@ -47,7 +47,7 @@ jobs:
       # The audio preview links against ALSA, and the windowing backends look
       # their libraries up through pkg-config.
       - name: system libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-dev libxcb1-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev pkg-config libxkbcommon-x11-dev libxcb1-dev libudev-dev
       - name: format
         run: cargo fmt --all --check
       - name: lints

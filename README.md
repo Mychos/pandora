@@ -315,7 +315,7 @@ The long form is [`SECURITY.md`](SECURITY.md).
 cargo run --release --locked
 ```
 
-Linux uses X11 or XWayland. On Debian or Ubuntu install `libasound2-dev libxkbcommon-x11-dev libxcb1-dev libudev-dev pkg-config`. macOS and Windows
+Linux uses X11 or XWayland. On Debian or Ubuntu install `libasound2-dev libfontconfig1-dev libxkbcommon-x11-dev libxcb1-dev libudev-dev pkg-config`. macOS and Windows
 need only the toolchain. Desktop file and
 icons under `assets/app/linux/`; `scripts/appimage.sh` and `scripts/package-macos.sh`
 package a release build.
