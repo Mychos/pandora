@@ -18,7 +18,7 @@ pub(crate) fn lock_card_body(app: &mut App, cx: &mut Context<App>) -> AnyElement
         s if s % 60 == 0 => tf("{count} minutes", &[("count", &(s / 60))]),
         s => tf("{count} seconds", &[("count", &s)]),
     };
-    div().flex().flex_col().gap(px(5.0))
+    div().flex().flex_col().gap(px(10.0))
         .child(
             div().id("lock-select").w_full().h(px(36.0)).px(px(12.0)).flex().items_center().justify_between()
                 .rounded(px(6.0)).bg(p.elev).cursor_pointer().hover(|s| s.bg(p.hover))

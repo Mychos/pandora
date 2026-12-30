@@ -46,7 +46,7 @@ pub(crate) fn github_card_body(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(kv("repo", remote.repo.clone(), false, window))
         .child(kv("file", remote.file.clone(), false, window))
         .child(ui::hint(status))

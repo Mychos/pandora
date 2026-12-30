@@ -39,7 +39,7 @@ pub(crate) fn access_card_body(app: &mut App, cx: &mut Context<App>) -> AnyEleme
     let name_state = app.fields["access_name"].clone();
     let password_state = app.fields["access_password"].clone();
 
-    let mut list = div().flex().flex_col().gap(px(6.0)).w_full();
+    let mut list = div().flex().flex_col().gap(px(8.0)).w_full();
     for (id, label, is_active) in rows {
         let remove = {
             let target = id.clone();
@@ -77,7 +77,7 @@ pub(crate) fn access_card_body(app: &mut App, cx: &mut Context<App>) -> AnyEleme
     let form = div()
         .flex()
         .flex_col()
-        .gap(px(7.2))
+        .gap(px(10.0))
         .w_full()
         .when(busy, |d| d.opacity(0.6))
         .child(ui::field_sized(&name_state, busy, 35.0, 11.0, false))
@@ -102,7 +102,7 @@ pub(crate) fn access_card_body(app: &mut App, cx: &mut Context<App>) -> AnyEleme
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .w_full()
         .child(list)
         .child(ui::hint(t(

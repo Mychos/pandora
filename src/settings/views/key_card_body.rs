@@ -19,7 +19,7 @@ pub(crate) fn key_card_body(app: &mut App, cx: &mut Context<App>) -> AnyElement 
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .w_full()
         .when(busy, |d| d.opacity(0.6))
         .child(secret_row(

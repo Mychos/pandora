@@ -14,7 +14,7 @@ pub(crate) fn agent_card_body(app: &mut App, cx: &mut Context<App>) -> AnyElemen
     let mut body = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .w_full()
         .child(ui::checkbox(
             "ssh-agent-toggle",

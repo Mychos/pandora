@@ -8,7 +8,7 @@ use crate::shell::views::state::App;
 pub(crate) fn browsers_card_body(app: &mut App, cx: &mut Context<App>) -> AnyElement {
     let p = theme::palette();
     let on = app.prefs.unlock_from_browser;
-    let mut body = div().flex().flex_col().gap(px(8.0))
+    let mut body = div().flex().flex_col().gap(px(10.0))
         .child(ui::checkbox("browser-open-check", on, t("Let a browser open a box on its own"), cx.listener(move |this, _, _, cx| {
             this.prefs.unlock_from_browser = !on;
             prefs::save_async(&this.prefs);

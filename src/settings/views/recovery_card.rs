@@ -48,7 +48,7 @@ pub(crate) fn recovery_card(app: &mut App, cx: &mut Context<App>) -> AnyElement 
         } else {
             div().flex().gap(px(8.0)).child(copy).child(done)
         };
-        return div().flex().flex_col().gap(px(8.0))
+        return div().flex().flex_col().gap(px(10.0))
             .child(ui::hint(t("a printed code opens this box when the master password is gone — write it down and keep it away from the box")))
             .child(ui::mono(text, 15.0, p.text))
             .child(ui::hint(t("this is the only time it is shown — copy it now")))
@@ -74,7 +74,7 @@ pub(crate) fn recovery_card(app: &mut App, cx: &mut Context<App>) -> AnyElement 
         )
         .w_full()
     };
-    div().flex().flex_col().gap(px(8.0))
+    div().flex().flex_col().gap(px(10.0))
         .child(ui::hint(t("a printed code opens this box when the master password is gone — write it down and keep it away from the box")))
         .child(make)
         .when(has, |d| d.child(ui::hint(t("making a new code stops the old one"))))

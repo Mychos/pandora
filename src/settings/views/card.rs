@@ -9,7 +9,7 @@ pub(crate) fn card(title: &str, body: AnyElement) -> AnyElement {
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .when(!title.is_empty(), |d| d.child(ui::label(title)))
         .child(ui::card(body))
         .into_any_element()

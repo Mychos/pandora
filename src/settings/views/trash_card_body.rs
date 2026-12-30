@@ -55,7 +55,7 @@ pub(crate) fn trash_card_body(
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(kv(
             "deleted",
             tf("{count} records", &[("count", &trashed)]),

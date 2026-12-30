@@ -44,7 +44,7 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
     let name_state = app.fields["settings_box_name"].clone();
 
     let entries = div()
-        .w_full().flex().flex_col().gap(px(8.0))
+        .w_full().flex().flex_col().gap(px(10.0))
         .child(ui::field_sized(&name_state, false, 35.0, 11.0, false))
         .child(kv("file", path, compact, window))
         .child(kv("size", ui::size_human(size as usize), compact, window))
@@ -179,7 +179,7 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(7.2))
+        .gap(px(10.0))
         .when(busy_change, |d| d.opacity(0.6))
         .child(secret_row(
             &cur_state,
@@ -246,7 +246,8 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
         .max_w(px(theme::COLUMN))
         .flex()
         .flex_col()
-        .gap(px(if compact { 20.0 } else { 24.0 }))
+        .gap(px(if compact { 24.0 } else { 32.0 }))
+        .pb(px(if compact { 24.0 } else { 36.0 }))
         .child(box_card)
         .child(mirror_card)
         .when_some(github_card, |d, github_card| d.child(github_card))

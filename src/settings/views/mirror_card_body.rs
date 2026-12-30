@@ -20,7 +20,7 @@ pub(crate) fn mirror_card_body(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(ui::checkbox(
             "mirror-toggle",
             on,
