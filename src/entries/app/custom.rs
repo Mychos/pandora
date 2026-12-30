@@ -117,7 +117,7 @@ impl App {
         };
         if changed {
             it.touched(now_secs());
-            s.mark_dirty();
+            s.commit(login_id);
             cx.notify();
         }
     }
@@ -141,7 +141,7 @@ impl App {
         field.secret = !field.secret;
         let secret = field.secret;
         it.touched(now_secs());
-        s.mark_dirty();
+        s.commit(login_id);
         let key = format!("{login_id}:{index}:v");
         if let Some(entity) = self.custom_fields.get(&key).cloned() {
             entity.update(cx, |state, cx| state.set_masked(secret, window, cx));

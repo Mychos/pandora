@@ -11,6 +11,9 @@ use crate::shared::theme::{self, ACCENT};
 use gpui::AnimationExt as _;
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(session) = self.boxes.session.as_mut() {
+            session.prune_drafts();
+        }
         let field = self.pending_field.take();
         let clear = std::mem::take(&mut self.pending_clear_secrets);
         let github = self.github_reply_open.take();

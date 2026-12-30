@@ -37,7 +37,7 @@ impl App {
             it.touched(pandora_core::vault::model::now_secs());
             s.reveal
                 .insert((id.clone(), crate::boxes::domain::Field::Password));
-            s.mark_now();
+            s.commit_now(&id);
         }
         self.generator.entry = None;
         self.set_field("entry_password", &out, window, cx);

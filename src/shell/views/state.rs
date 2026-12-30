@@ -930,7 +930,7 @@ impl App {
                     && l.sequence != value
                 {
                     l.sequence = value;
-                    s.mark_dirty();
+                    s.commit(&id);
                 }
             }
             "autotype_window" => {
@@ -940,7 +940,7 @@ impl App {
                     && l.window != value
                 {
                     l.window = value;
-                    s.mark_dirty();
+                    s.commit(&id);
                 }
             }
             _ => {}
@@ -1024,7 +1024,7 @@ impl App {
         let _ = secret;
         if changed {
             it.touched(pandora_core::vault::model::now_secs());
-            s.mark_dirty();
+            s.commit(&id);
             cx.notify();
         }
     }
@@ -1062,7 +1062,7 @@ impl App {
         };
         if changed {
             it.touched(pandora_core::vault::model::now_secs());
-            s.mark_dirty();
+            s.commit(&id);
             cx.notify();
         }
     }
@@ -1080,7 +1080,7 @@ impl App {
         if it.name() != value {
             *it.name_mut() = value;
             it.touched(pandora_core::vault::model::now_secs());
-            s.mark_dirty();
+            s.commit(&id);
             cx.notify();
         }
     }
@@ -1104,7 +1104,7 @@ impl App {
             note.body = zeroize::Zeroizing::new(value);
             note.loaded = true;
             note.touched(pandora_core::vault::model::now_secs());
-            s.mark_dirty();
+            s.commit(&id);
             cx.notify();
         }
     }

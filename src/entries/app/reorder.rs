@@ -55,7 +55,7 @@ impl App {
             }
         };
         if changed {
-            s.mark_dirty();
+            s.commit(dragged);
             cx.notify();
         }
     }

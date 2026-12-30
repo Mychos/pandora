@@ -14,6 +14,7 @@ pub struct Session {
     pub dirty: bool,
     pub immediate: bool,
     pub last_edit: Option<Instant>,
+    pub drafts: HashSet<String>,
     pub save_failed: bool,
     pub save_pending: bool,
     pub edit_version: u64,
@@ -55,6 +56,7 @@ impl Session {
             dirty: false,
             immediate: false,
             last_edit: None,
+            drafts: HashSet::new(),
             save_failed: false,
             save_pending: false,
             edit_version: 0,
@@ -102,6 +104,79 @@ impl Session {
         self.mark_dirty();
         self.immediate = true;
         self.push_at = Some(Instant::now() + std::time::Duration::from_secs(2));
+    }
+
+    pub fn commit(&mut self, id: &str) {
+        self.drafts.remove(id);
+        self.mark_dirty();
+    }
+
+    pub fn commit_now(&mut self, id: &str) {
+        self.drafts.remove(id);
+        self.mark_now();
+    }
+
+    pub fn snapshot(&self) -> Vault {
+        let mut vault = self.vault.clone();
+        for id in &self.drafts {
+            vault.remove(id);
+        }
+        vault
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.vault.remove(id);
+        if self.selected.as_deref() == Some(id) {
+            self.selected = None;
+        }
+        if self.editing_entry.as_deref() == Some(id) {
+            self.editing_entry = None;
+        }
+        if self.loaded_note.as_deref() == Some(id) {
+            self.loaded_note = None;
+        }
+        self.reveal.retain(|(record, _)| record != id);
+        self.note_cache.remove(id);
+        self.edit_version = self.edit_version.wrapping_add(1);
+    }
+
+    pub fn discard_draft(&mut self, id: &str) {
+        if self.drafts.remove(id) {
+            self.forget(id);
+        }
+    }
+
+    pub fn discard_drafts(&mut self) {
+        let ids: Vec<String> = self.drafts.drain().collect();
+        for id in ids {
+            self.forget(&id);
+        }
+    }
+
+    pub fn prune_drafts(&mut self) {
+        if self.drafts.is_empty() {
+            return;
+        }
+        let selected = if self.tab == Tab::Passwords {
+            self.selected.as_deref()
+        } else {
+            None
+        };
+        let editing = if self.tab == Tab::Drive {
+            self.editing_entry.as_deref()
+        } else {
+            None
+        };
+        let stale: Vec<String> = self
+            .drafts
+            .iter()
+            .filter(|id| Some(id.as_str()) != selected && Some(id.as_str()) != editing)
+            .cloned()
+            .collect();
+        for id in stale {
+            self.drafts.remove(&id);
+            self.forget(&id);
+        }
     }
 
     pub fn shown(&self, id: &str, field: Field) -> bool {
@@ -163,5 +238,49 @@ impl Session {
     pub fn drive_mut(&mut self, id: &str) -> Option<&mut pandora_core::vault::model::Entry> {
         let index = self.drive_index(id)?;
         self.vault.drive.get_mut(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pandora_core::vault::model::{Entry, Login, Note};
+
+    fn session() -> Session {
+        let creds = Credentials::rekey("master-pass-123", None).unwrap();
+        Session::fresh(
+            PathBuf::from("/tmp/pandora-draft-test.pandora"),
+            creds,
+            Vault::new("Test"),
+        )
+    }
+
+    #[test]
+    fn drafts_are_only_persisted_after_an_edit() {
+        let mut s = session();
+        let mut login = Login::new(1);
+        login.id = "draft-login".to_owned();
+        s.vault.logins.push(login);
+        s.drafts.insert("draft-login".to_owned());
+        s.selected = Some("draft-login".to_owned());
+        s.tab = Tab::Passwords;
+        s.prune_drafts();
+        assert!(s.snapshot().logins.is_empty());
+        assert!(!s.dirty);
+        s.commit("draft-login");
+        assert!(s.dirty);
+        assert_eq!(s.snapshot().logins.len(), 1);
+
+        let mut note = Note::new(1);
+        note.id = "draft-note".to_owned();
+        s.vault.drive.push(Entry::Note(note));
+        s.drafts.insert("draft-note".to_owned());
+        s.selected = Some("draft-note".to_owned());
+        s.editing_entry = Some("draft-note".to_owned());
+        s.tab = Tab::Drive;
+        s.discard_drafts();
+        assert!(s.vault.drive.is_empty());
+        assert!(s.editing_entry.is_none());
+        assert!(s.snapshot().drive.is_empty());
     }
 }

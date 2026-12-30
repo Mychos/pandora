@@ -71,6 +71,7 @@ pub(super) fn record_head(
         t("close"),
         cx.listener(|this, _, _, cx| {
             if let Some(s) = this.boxes.session.as_mut() {
+                s.discard_drafts();
                 s.selected = None;
             }
             cx.notify();

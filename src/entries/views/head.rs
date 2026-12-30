@@ -31,6 +31,7 @@ pub(super) fn head(app: &mut App, cx: &mut Context<App>, compact: bool) -> AnyEl
                     compact,
                     cx.listener(|this, _, _, cx| {
                         if let Some(s) = this.boxes.session.as_mut() {
+                            s.discard_drafts();
                             s.view = View::List;
                             s.selected = None;
                             s.at.clear();
@@ -48,6 +49,7 @@ pub(super) fn head(app: &mut App, cx: &mut Context<App>, compact: bool) -> AnyEl
                     compact,
                     cx.listener(|this, _, _, cx| {
                         if let Some(s) = this.boxes.session.as_mut() {
+                            s.discard_drafts();
                             s.view = View::Folders;
                             s.selected = None;
                             s.at.clear();

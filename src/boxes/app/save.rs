@@ -47,7 +47,7 @@ fn queue_one(tx: &mpsc::Sender<SaveCommand>, pending: &mut usize, session: &mut 
         tx,
         pending,
         session.path.clone(),
-        session.vault.clone(),
+        session.snapshot(),
         session.creds.clone(),
         version,
         session.disk.clone(),
@@ -296,7 +296,8 @@ impl App {
         }
     }
 
-    pub(super) fn queue_closed(&mut self, session: Session) {
+    pub(super) fn queue_closed(&mut self, mut session: Session) {
+        session.discard_drafts();
         if session.conflict || (!session.dirty && session.vault.seq > 0) {
             return;
         }
@@ -317,14 +318,13 @@ pub(crate) fn save_session(session: &mut Session) -> Result<(), String> {
     if !session.dirty && session.vault.seq > 0 {
         return Ok(());
     }
-    if let Err(error) = session
-        .disk
-        .save(&session.path, &mut session.vault, &session.creds)
-    {
+    let mut vault = session.snapshot();
+    if let Err(error) = session.disk.save(&session.path, &mut vault, &session.creds) {
         session.conflict = error == CONFLICT;
         session.save_failed = true;
         return Err(error);
     }
+    session.vault.reconcile(&vault);
     session.save_failed = false;
     session.dirty = false;
     session.immediate = false;

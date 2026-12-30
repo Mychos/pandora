@@ -117,7 +117,7 @@ impl App {
         }
         s.moving_entry = None;
         s.selected = None;
-        s.mark_now();
+        s.commit_now(id);
         self.set_status("Moved", StatusKind::Saved);
         cx.notify();
     }
@@ -144,7 +144,7 @@ impl App {
             return;
         }
         s.moving_entry = None;
-        s.mark_now();
+        s.commit_now(id);
         self.set_status("Moved", StatusKind::Saved);
         cx.notify();
     }

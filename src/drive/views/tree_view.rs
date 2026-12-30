@@ -198,6 +198,7 @@ pub(super) fn tree_view(
                 .ring()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = this.boxes.session.as_mut() {
+                        s.discard_drafts();
                         s.folder = Some(open_id.to_string());
                         s.selected = None;
                         s.editing_entry = None;

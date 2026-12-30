@@ -8,18 +8,25 @@ impl App {
     pub fn apply_confirm(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
         match confirm {
             Confirm::Entry(id) => {
-                if let Some(s) = self.boxes.session.as_mut()
-                    && s.vault.take(&id, now_secs()).is_some()
-                {
-                    s.last_delete = Some(id);
-                    s.selected = None;
-                    s.editing_entry = None;
-                    s.mark_now();
+                let mut moved = false;
+                if let Some(s) = self.boxes.session.as_mut() {
+                    if s.drafts.contains(&id) {
+                        s.discard_draft(&id);
+                    } else if s.vault.take(&id, now_secs()).is_some() {
+                        s.last_delete = Some(id);
+                        s.selected = None;
+                        s.editing_entry = None;
+                        s.mark_now();
+                        moved = true;
+                    }
                 }
-                self.set_status("Entry moved to the trash", StatusKind::Saved);
+                if moved {
+                    self.set_status("Entry moved to the trash", StatusKind::Saved);
+                }
             }
             Confirm::Folder(id) => {
                 if let Some(s) = self.boxes.session.as_mut() {
+                    s.discard_drafts();
                     s.vault.folders.retain(|f| f.id != id);
                     for folder in s.vault.folders.iter_mut() {
                         if folder.parent.as_deref() == Some(id.as_str()) {

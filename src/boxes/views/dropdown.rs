@@ -33,7 +33,7 @@ pub(crate) fn dropdown_overlay(
                             && let Some(login) = s.vault.logins.iter_mut().find(|l| l.id == id)
                         {
                             login.url_match = rule;
-                            s.mark_dirty();
+                            s.commit(&id);
                         }
                         app.dropdown = None;
                         cx.notify();

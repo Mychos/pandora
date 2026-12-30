@@ -75,7 +75,7 @@ impl App {
         if s.dirty || s.save_pending || s.vault.seq == 0 {
             let already = s.save_pending;
             let version = s.edit_version.wrapping_add(1);
-            let vault = s.vault.clone();
+            let vault = s.snapshot();
             let creds = s.creds.clone();
             if s.conflict {
                 self.fail(crate::boxes::domain::disk::CONFLICT);

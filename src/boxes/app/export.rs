@@ -9,7 +9,7 @@ impl App {
         let Some(s) = self.boxes.session.as_ref() else {
             return;
         };
-        let vault = s.vault.clone();
+        let vault = s.snapshot();
         let neutral = matches!(
             self.confirm,
             Some(crate::boxes::domain::Confirm::ExportCsv { neutral: true })

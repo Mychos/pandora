@@ -16,20 +16,25 @@ impl App {
         let Some(s) = self.boxes.session.as_mut() else {
             return;
         };
+        s.discard_drafts();
         let mut it = Login::new(now);
         it.name = t("New password").to_owned();
         let id = it.id.clone();
         s.vault.logins.push(it);
+        s.drafts.insert(id.clone());
+        s.edit_version = s.edit_version.wrapping_add(1);
         s.show(&id, Field::Notes, true);
         s.selected = Some(id);
         s.tab = Tab::Passwords;
-        s.mark_now();
         self.sync_login_fields(window, cx);
         cx.notify();
     }
 
     pub fn select_login(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.boxes.session.as_mut() {
+            if s.selected.as_deref() != Some(id) {
+                s.discard_drafts();
+            }
             s.selected = Some(id.to_owned());
         }
         self.entry_panel = EntryPanel::Current;

@@ -217,6 +217,7 @@ pub fn context_menu(
                     cx.listener(move |this, _, _, cx| {
                         this.row_menu = None;
                         if let Some(s) = this.boxes.session.as_mut() {
+                            s.discard_drafts();
                             s.folder = Some(open_id.clone());
                             s.selected = None;
                             s.editing_entry = None;

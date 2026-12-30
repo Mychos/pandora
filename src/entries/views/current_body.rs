@@ -292,7 +292,7 @@ pub(super) fn current_body(
                                     url: String::new(),
                                     rule: pandora_core::vault::matching::Rule::Domain,
                                 });
-                                s.mark_dirty();
+                                s.commit(&url_id_add);
                             }
                             cx.notify();
                         }),

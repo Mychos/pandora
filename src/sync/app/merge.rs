@@ -34,6 +34,7 @@ impl App {
             cx.notify();
             return None;
         };
+        s.discard_drafts();
         if merge::equal(&s.vault, &fetched.vault) {
             let mut remote = s.remote.clone()?;
             match fetched.kind {

@@ -62,6 +62,9 @@ impl App {
         self.copied = None;
         let at = self.boxes.active.min(self.boxes.tabs.len());
         let mut order: Vec<Session> = Vec::new();
+        if let Some(current) = self.boxes.session.as_mut() {
+            current.discard_drafts();
+        }
         if let Some(current) = self.boxes.session.take() {
             let mut tabs = std::mem::take(&mut self.boxes.tabs);
             let mut all = Vec::with_capacity(tabs.len() + 1);
@@ -194,7 +197,7 @@ impl App {
         }
         let disk = s.disk.clone();
         let save_first = s.dirty || s.vault.seq == 0;
-        let mut vault = s.vault.clone();
+        let mut vault = s.snapshot();
         let tx = self.task_tx.clone();
         let _ = std::thread::Builder::new()
             .name("pandora-restore".into())
@@ -291,6 +294,7 @@ impl App {
         self.generator.entry = None;
         if on_vault {
             if let Some(s) = self.boxes.session.as_mut() {
+                s.discard_drafts();
                 s.tab = place.tab;
                 s.folder = place.folder;
                 s.view = place.view;
@@ -385,6 +389,7 @@ impl App {
             }
             if s.editing_entry.take().is_some() {
                 s.selected = None;
+                s.discard_drafts();
                 self.previews.clear();
                 self.preview_rx = None;
                 self.audio = None;
@@ -401,6 +406,7 @@ impl App {
                 return true;
             }
             if s.selected.take().is_some() {
+                s.discard_drafts();
                 self.previews.clear();
                 self.preview_rx = None;
                 self.audio = None;

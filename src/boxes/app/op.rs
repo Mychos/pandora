@@ -24,6 +24,7 @@ impl App {
                 "That box left the screen or has a disk conflict — the key is unchanged".into(),
             );
         }
+        s.discard_drafts();
         s.disk
             .save(&s.path, &mut s.vault, &creds)
             .inspect_err(|error| s.conflict = error == crate::boxes::domain::disk::CONFLICT)?;
@@ -127,6 +128,9 @@ impl App {
         }
         self.save_all_async(cx);
         self.reset_all_custom_fields();
+        if let Some(current) = self.boxes.session.as_mut() {
+            current.discard_drafts();
+        }
         if let Some(current) = self.boxes.session.take() {
             let index = self.boxes.active.min(self.boxes.tabs.len());
             self.boxes.tabs.insert(index, current);

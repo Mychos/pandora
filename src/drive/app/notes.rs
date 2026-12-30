@@ -20,17 +20,19 @@ impl App {
         let Some(s) = self.boxes.session.as_mut() else {
             return;
         };
+        s.discard_drafts();
         let mut it = Note::new(now_secs());
         it.name = t("New note").to_owned();
         it.folder = folder;
         it.loaded = true;
         let id = it.id.clone();
         s.vault.drive.push(Entry::Note(it));
+        s.drafts.insert(id.clone());
+        s.edit_version = s.edit_version.wrapping_add(1);
         s.show(&id, Field::Notes, true);
         s.selected = Some(id.clone());
         s.editing_entry = Some(id);
         s.tab = Tab::Drive;
-        s.mark_now();
         self.sync_drive_fields(window, cx);
         cx.notify();
     }

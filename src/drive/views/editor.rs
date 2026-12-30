@@ -180,6 +180,7 @@ pub(super) fn editor(
         "Close entry",
         cx.listener(|this, _, _, cx| {
             if let Some(s) = this.boxes.session.as_mut() {
+                s.discard_drafts();
                 s.editing_entry = None;
                 s.selected = None;
             }
@@ -843,6 +844,7 @@ pub(super) fn editor(
             window,
             cx.listener(|this, _, _, cx| {
                 if let Some(s) = this.boxes.session.as_mut() {
+                    s.discard_drafts();
                     s.editing_entry = None;
                     s.selected = None;
                 }

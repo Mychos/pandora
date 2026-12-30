@@ -11,6 +11,7 @@ impl App {
         };
         let same_entry = s.editing_entry.as_deref() == Some(id);
         if s.vault.folders.iter().any(|f| f.id == id) {
+            s.discard_drafts();
             s.folder = Some(id.to_owned());
             s.selected = None;
             s.editing_entry = None;
@@ -31,6 +32,7 @@ impl App {
             self.audio = None;
         }
         if !same_entry {
+            s.discard_drafts();
             self.pdf_zoom = 1.0;
             self.pdf_drag = None;
             self.previews.clear();

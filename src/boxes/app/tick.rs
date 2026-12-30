@@ -13,6 +13,11 @@ pub(super) const AUTOSAVE: Duration = Duration::from_secs(1);
 impl App {
     pub fn tick(&mut self, cx: &mut Context<Self>) {
         let mut notify = false;
+        if let Some(session) = self.boxes.session.as_mut() {
+            let before = session.drafts.len();
+            session.prune_drafts();
+            notify = session.drafts.len() != before;
+        }
         #[cfg(target_os = "android")]
         {
             use pandora_core::shared::{android, autofill};

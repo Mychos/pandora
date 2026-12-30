@@ -80,7 +80,7 @@ pub fn brand_picker(
                     && let Some(l) = s.vault.logins.iter_mut().find(|l| l.id == clear_id)
                 {
                     l.icon = None;
-                    s.mark_dirty();
+                    s.commit(&clear_id);
                 }
                 this.brand_picker = false;
                 ui::restore_later(window, cx);
@@ -121,7 +121,7 @@ pub fn brand_picker(
                         && let Some(l) = s.vault.logins.iter_mut().find(|l| l.id == pick_id)
                     {
                         l.icon = Some(brand.slug().to_owned());
-                        s.mark_dirty();
+                        s.commit(&pick_id);
                     }
                     this.brand_picker = false;
                     ui::restore_later(window, cx);

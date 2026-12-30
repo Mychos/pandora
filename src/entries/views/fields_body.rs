@@ -100,7 +100,7 @@ pub(super) fn fields_body(
                 {
                     l.fields.remove(index);
                     l.touched(pandora_core::vault::model::now_secs());
-                    s.mark_dirty();
+                    s.commit(&id_del);
                 }
                 this.reset_custom_fields(&id_del, cx);
                 this.sync_custom_fields(window, cx);
@@ -166,7 +166,7 @@ pub(super) fn fields_body(
                         l.fields
                             .push(pandora_core::vault::model::Field::new("Field", "", false));
                         l.touched(pandora_core::vault::model::now_secs());
-                        s.mark_dirty();
+                        s.commit(&id_add);
                     }
                     this.reset_custom_fields(&id_add, cx);
                     this.sync_custom_fields(window, cx);

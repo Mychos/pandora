@@ -19,6 +19,7 @@ impl App {
             .and_then(|it| it.folder().map(str::to_owned));
         self.empty_record_draft(window, cx);
         if let Some(s) = self.boxes.session.as_mut() {
+            s.discard_drafts();
             s.tab = Tab::of(kind);
             s.selected = Some(id.to_owned());
             s.search.clear();

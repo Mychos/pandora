@@ -94,6 +94,7 @@ impl App {
             self.reveal_record(kind, &row.id, window, cx);
         } else {
             if let Some(s) = self.boxes.session.as_mut() {
+                s.discard_drafts();
                 s.tab = Tab::Drive;
                 s.folder = Some(row.id.clone());
                 s.selected = None;
