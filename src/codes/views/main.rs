@@ -265,10 +265,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
         .bg(p.paper)
         .flex()
         .flex_col()
-        .pl(px(if compact { 14.0 } else { 20.0 }))
-        .pr(px(if compact { 14.0 } else { 20.0 }))
-        .pt(px(if compact { 14.0 } else { 20.0 }))
-        .pb(px(if compact { 14.0 } else { 20.0 }))
+        .p(px(theme::page(compact)))
         .child(head)
         .child(
             div()

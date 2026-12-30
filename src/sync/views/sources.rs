@@ -51,7 +51,7 @@ pub fn sources(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
     let content = div()
         .w_full()
         .max_w(px(if compact {
-            (window.viewport_size().width.as_f32() - 28.0).clamp(0.0, 440.0)
+            (window.viewport_size().width.as_f32() - 2.0 * theme::page(true)).clamp(0.0, 440.0)
         } else {
             440.0
         }))
@@ -73,7 +73,7 @@ pub fn sources(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
             .bg(p.paper)
             .flex()
             .justify_center()
-            .px(px(14.0))
+            .px(px(theme::page(true)))
             .child(
                 content.h_full().min_h(px(364.0)).child(
                     div()
@@ -138,15 +138,15 @@ pub fn sources(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Any
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .pl(px(20.0))
-                        .pr(px(20.0))
+                        .pl(px(theme::page(false)))
+                        .pr(px(theme::page(false)))
                         .child(content),
                 ),
         )
         .child(ui::scrollbar(
             "sources",
             &scroll_handle,
-            ui::page_rail(20.0),
+            ui::page_rail(theme::page(false)),
             compact,
             window,
             cx,

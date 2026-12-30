@@ -132,15 +132,15 @@ pub fn unlock(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyE
                         .flex_col()
                         .items_center()
                         .when(!compact, |d| d.min_h(relative(1.0)).justify_center())
-                        .pl(px(if compact { 14.0 } else { 20.0 }))
-                        .pr(px(if compact { 14.0 } else { 20.0 }))
+                        .pl(px(theme::page(compact)))
+                        .pr(px(theme::page(compact)))
                         .child(content),
                 ),
         )
         .child(ui::scrollbar(
             "unlock",
             &scroll_handle,
-            ui::page_rail(if compact { 14.0 } else { 20.0 }),
+            ui::page_rail(theme::page(compact)),
             compact,
             window,
             cx,

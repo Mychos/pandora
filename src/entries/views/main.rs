@@ -48,7 +48,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
             div()
                 .size_full()
                 .bg(p.paper)
-                .p(px(14.0))
+                .p(px(theme::page(true)))
                 .flex()
                 .flex_col()
                 .child(head(app, cx, compact))
@@ -104,7 +104,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
         .flex()
         .flex_col()
         .bg(p.panel)
-        .p(px(14.0))
+        .p(px(theme::PAGE))
         .child(head(app, cx, compact))
         .child(finder(app, cx, compact))
         .child(
@@ -152,7 +152,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
         div()
             .size_full()
             .bg(p.paper)
-            .p(px(20.0))
+            .p(px(theme::page(false)))
             .child(
                 div()
                     .relative()

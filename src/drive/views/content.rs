@@ -553,7 +553,7 @@ pub(super) fn content(
     };
     let body = div()
         .size_full()
-        .p(px(if compact { 14.0 } else { 20.0 }))
+        .p(px(theme::page(compact)))
         .flex()
         .flex_col()
         .gap(px(if compact { 16.0 } else { 26.0 }))

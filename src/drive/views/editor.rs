@@ -133,7 +133,7 @@ pub(super) fn editor(
     let content_width = if modal {
         modal_width(viewport_width)
     } else if compact {
-        (viewport_width - 28.0).max(0.0)
+        (viewport_width - 2.0 * theme::page(true)).max(0.0)
     } else {
         (viewport_width - 58.0).max(0.0)
     };
@@ -871,7 +871,7 @@ pub(super) fn editor(
                                 div()
                                     .w_full()
                                     .min_h(gpui::relative(1.0))
-                                    .p(px(14.0))
+                                    .p(px(theme::page(true)))
                                     .flex()
                                     .flex_col()
                                     .child(card),
@@ -880,7 +880,7 @@ pub(super) fn editor(
                     .child(ui::scrollbar(
                         "drive-editor-pane",
                         &scroll_handle,
-                        ui::page_rail(14.0),
+                        ui::page_rail(theme::page(true)),
                         true,
                         window,
                         cx,
@@ -893,7 +893,7 @@ pub(super) fn editor(
         div()
             .size_full()
             .bg(p.paper)
-            .py(px(20.0))
+            .py(px(theme::page(false)))
             .child(
                 div()
                     .relative()
@@ -904,7 +904,7 @@ pub(super) fn editor(
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&scroll_handle)
-                            .px(px(20.0))
+                            .px(px(theme::page(false)))
                             .child(
                                 div()
                                     .w_full()
@@ -922,7 +922,7 @@ pub(super) fn editor(
                     .child(ui::scrollbar(
                         "drive-editor-pane",
                         &scroll_handle,
-                        ui::page_rail(20.0),
+                        ui::page_rail(theme::page(false)),
                         false,
                         window,
                         cx,

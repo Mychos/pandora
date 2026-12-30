@@ -47,12 +47,12 @@ pub fn editor(
     let viewport_width = window.viewport_size().width.as_f32();
     let content_width = if modal {
         if compact {
-            viewport_width - 28.0 - ui::SCROLL_SPACE
+            viewport_width - 2.0 * theme::page(true) - ui::SCROLL_SPACE
         } else {
             520.0_f32.min(viewport_width - 70.0)
         }
     } else if compact {
-        viewport_width - 28.0
+        viewport_width - 2.0 * theme::page(true)
     } else {
         let pane = viewport_width - if app.list_hidden { 0.0 } else { app.list_width };
         pane - 78.0
@@ -134,7 +134,7 @@ pub fn editor(
                                 div()
                                     .w_full()
                                     .min_h(gpui::relative(1.0))
-                                    .p(px(14.0))
+                                    .p(px(theme::page(true)))
                                     .flex()
                                     .flex_col()
                                     .child(header)
@@ -147,7 +147,7 @@ pub fn editor(
                     .child(ui::scrollbar(
                         "entry-editor-pane",
                         &handle,
-                        ui::page_rail(14.0),
+                        ui::page_rail(theme::page(true)),
                         true,
                         window,
                         cx,
@@ -174,7 +174,7 @@ pub fn editor(
         div()
             .size_full()
             .bg(p.paper)
-            .py(px(20.0))
+            .py(px(theme::page(false)))
             .child(
                 div()
                     .relative()
@@ -185,13 +185,13 @@ pub fn editor(
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&handle)
-                            .px(px(20.0))
+                            .px(px(theme::page(false)))
                             .child(card),
                     )
                     .child(ui::scrollbar(
                         "entry-editor-pane",
                         &handle,
-                        ui::page_rail(20.0),
+                        ui::page_rail(theme::page(false)),
                         false,
                         window,
                         cx,

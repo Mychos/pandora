@@ -41,7 +41,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
         .flex()
         .flex_col()
         .bg(p.panel)
-        .p(px(14.0))
+        .p(px(theme::PAGE))
         .child(tree_head(app, cx))
         .child(
             div()

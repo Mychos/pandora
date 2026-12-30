@@ -2,7 +2,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::entries::domain::{Axis, View};
-use crate::shared::theme::Icon;
+use crate::shared::theme::{self, Icon};
 use crate::shared::ui;
 use crate::shell::views::state::App;
 
@@ -47,7 +47,7 @@ pub(super) fn finder(app: &mut App, cx: &mut Context<App>, compact: bool) -> Any
         .flex_col()
         .gap(px(10.0))
         .pt(px(if compact { 12.0 } else { 18.0 }))
-        .pb(px(if compact { 14.0 } else { 20.0 }))
+        .pb(px(theme::page(compact)))
         .child(
             div()
                 .flex()

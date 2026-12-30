@@ -261,13 +261,14 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
         .child(agent_card)
         .child(footer);
 
+    let pad = theme::page(compact);
     div()
         .size_full()
         .bg(p.paper)
         .flex()
         .flex_col()
-        .pt(px(if compact { 14.0 } else { 20.0 }))
-        .pb(px(if compact { 14.0 } else { 20.0 }))
+        .pt(px(pad))
+        .pb(px(pad))
         .child(
             div()
                 .relative()
@@ -284,20 +285,20 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
                                 .w_full()
                                 .flex()
                                 .justify_center()
-                                .pl(px(if compact { 14.0 } else { 20.0 }))
-                                .pr(px(if compact { 14.0 } else { 20.0 }))
+                                .pl(px(pad))
+                                .pr(px(pad))
                                 .child(content),
                         ),
                 )
                 .child(
                     ui::scroll_fade(&scroll_handle, p.paper)
-                        .left(px(if compact { 14.0 } else { 20.0 }))
-                        .right(px(if compact { 14.0 } else { 20.0 })),
+                        .left(px(pad))
+                        .right(px(pad)),
                 )
                 .child(ui::scrollbar(
                     "settings",
                     &scroll_handle,
-                    ui::page_rail(if compact { 14.0 } else { 20.0 }),
+                    ui::page_rail(pad),
                     compact,
                     window,
                     cx,

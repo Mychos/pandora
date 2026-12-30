@@ -104,7 +104,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
         }
     }
 
-    let pad = if compact { 14.0 } else { 20.0 };
+    let pad = theme::page(compact);
     let head = div()
         .w_full()
         .flex()

@@ -27,7 +27,7 @@ pub fn brand_picker(
         .and_then(|s| s.vault.logins.iter().find(|l| l.id == id))
         .and_then(|l| l.icon.clone());
     let available = if compact {
-        (window.viewport_size().width.as_f32() - 28.0).max(120.0)
+        (window.viewport_size().width.as_f32() - 2.0 * theme::page(true)).max(120.0)
     } else {
         354.0
     };

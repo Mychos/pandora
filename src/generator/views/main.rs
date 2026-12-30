@@ -164,7 +164,7 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
             .child(recipe_controls(app, cx)),
     );
 
-    let pad = if compact { 14.0 } else { 20.0 };
+    let pad = theme::page(compact);
     let content = div()
         .w_full()
         .flex()

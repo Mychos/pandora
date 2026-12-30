@@ -8,7 +8,6 @@ use gpui::{
 use crate::shared::theme::{self};
 // Pandora's requested dimensions describe the inside of the frame.
 const EDGE: f32 = 16.0;
-const PAGE: f32 = 14.0;
 fn frame(compact: bool) -> f32 {
     2.0 * (super::card_padding(compact) + 1.0)
 }
@@ -27,7 +26,7 @@ pub fn editor_height(window: &Window, drive: bool) -> f32 {
     let body = body_height(window);
     let compact = window.viewport_size().width.as_f32() < theme::BREAKPOINT;
     if compact {
-        return (body - 2.0 * PAGE).max(0.0);
+        return (body - 2.0 * theme::page(true)).max(0.0);
     }
     let room = (body - 2.0 * EDGE - frame(false)).max(0.0);
     if drive {
@@ -100,7 +99,11 @@ pub fn overlay(
         .debug_selector(move || format!("{id}-panel"))
         .relative()
         .when(compact, |d| {
-            d.size_full().flex().flex_col().bg(p.paper).p(px(PAGE))
+            d.size_full()
+                .flex()
+                .flex_col()
+                .bg(p.paper)
+                .p(px(theme::page(true)))
         })
         .when(!compact, |d| {
             d.w(px(panel_width))
