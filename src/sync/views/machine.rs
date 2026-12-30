@@ -19,9 +19,13 @@ pub(crate) fn machine(app: &mut App, cx: &mut Context<App>) -> AnyElement {
         .collect();
     let mut list = div().w_full().flex().flex_col().gap(px(8.0));
     if rows.is_empty() {
-        list = list.child(ui::hint(t(
-            "no box files on this computer yet — open one above, or create one",
-        )));
+        if app.recents_loading {
+            list = list.child(ui::loading_row(t("Loading recents…")));
+        } else {
+            list = list.child(ui::hint(t(
+                "no box files on this computer yet — open one above, or create one",
+            )));
+        }
     }
     for r in rows {
         let path = r.path.clone();

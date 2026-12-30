@@ -21,7 +21,7 @@ mod textarea;
 mod tooltip;
 
 pub(crate) use button::actionable;
-pub use button::{Kind, busy_primary, button};
+pub use button::{Kind, busy_primary, button, loading_pill, loading_row, spinner};
 pub use card::card;
 pub(crate) use card::card_padding;
 pub use checkbox::{checkbox, checkbox_named};

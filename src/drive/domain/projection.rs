@@ -46,7 +46,7 @@ pub struct DriveTreeCache {
 }
 
 impl DriveCache {
-    // Read only visible files, once per projection. Never retain their plaintext.
+    // Never reads the box on the UI thread; a byte-based kind lands asynchronously.
     pub fn file_kind(
         &self,
         vault: &pandora_core::vault::model::Vault,
@@ -55,14 +55,14 @@ impl DriveCache {
         let Some(&i) = self.index.get(id) else {
             return super::FileKind::Other;
         };
-        *self.kinds[i].get_or_init(|| {
-            let pandora_core::vault::model::Entry::File(file) = &vault.drive[i] else {
-                return super::FileKind::Other;
-            };
-            match vault.read_prefix(file, super::TEXT_LIMIT) {
-                Ok(bytes) => super::file_kind(&file.name, &bytes),
-                Err(_) => super::FileKind::Other,
+        if let Some(kind) = self.kinds[i].get() {
+            return *kind;
+        }
+        match vault.drive.get(i) {
+            Some(pandora_core::vault::model::Entry::File(file)) => {
+                super::file_kind_by_name(&file.name)
             }
-        })
+            _ => super::FileKind::Other,
+        }
     }
 }

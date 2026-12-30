@@ -8,13 +8,22 @@ use gpui::{
 use super::*;
 use crate::boxes::domain::Screen;
 use crate::shared::theme::{self, ACCENT};
+use crate::shared::ui;
 use gpui::AnimationExt as _;
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = self.poll_recents();
         if let Some(session) = self.boxes.session.as_mut() {
             session.prune_drafts();
         }
         let field = self.pending_field.take();
+        let note_sync = std::mem::take(&mut self.pending_note_sync);
+        if note_sync {
+            cx.defer_in(window, move |this, window, cx| {
+                this.sync_drive_fields(window, cx);
+                cx.notify();
+            });
+        }
         let clear = std::mem::take(&mut self.pending_clear_secrets);
         let github = self.github_reply_open.take();
         let focus_unlock = std::mem::take(&mut self.auth.unlock_focus);
@@ -137,9 +146,14 @@ impl Render for App {
                 this.drop_paths(paths.paths().to_vec(), cx);
             }));
 
-        if self.update_restart {
-            self.update_restart = false;
-            self.flush_all(cx);
+        if let Some(action) = self.exit_ready.take()
+            && matches!(
+                action,
+                crate::shell::views::state::ExitAction::CloseWindow
+                    | crate::shell::views::state::ExitAction::RestartUpdate
+            )
+            && !self.focus_conflict(cx)
+        {
             cx.defer_in(window, |_, window, _| window.remove_window());
         }
         #[cfg(target_os = "android")]
@@ -182,47 +196,6 @@ impl Render for App {
                 ),
         );
 
-        if let Some(status) = self.status.as_ref() {
-            let color = match status.kind {
-                crate::boxes::domain::StatusKind::Saved => p.muted,
-                crate::boxes::domain::StatusKind::Info => p.ok,
-                crate::boxes::domain::StatusKind::Error => p.error,
-            };
-            let bottom = if compact { theme::NAV + 14.0 } else { 14.0 };
-            root = root.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(bottom))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("app-status")
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(p.hair)
-                            .bg(p.panel)
-                            .role(gpui::Role::Status)
-                            .aria_label(status.text.clone())
-                            .child(ui_status_text(status.text.clone(), color))
-                            .relative()
-                            .with_animation(
-                                "notice-in",
-                                gpui::Animation::new(std::time::Duration::from_millis(240)),
-                                |notice, t| {
-                                    notice
-                                        .top(px(10.0 * (1.0 - crate::shared::ui::motion::pop(t))))
-                                        .opacity((0.45 + 2.0 * t).min(1.0))
-                                },
-                            ),
-                    ),
-            );
-        }
-
         let overlays = crate::boxes::views::overlays(self, window, cx);
         if !overlays.is_empty() {
             let top = if compact { theme::NAV } else { theme::CHROME };
@@ -237,6 +210,65 @@ impl Render for App {
                 layer = layer.child(overlay);
             }
             root = root.child(layer);
+        }
+
+        let loading = self.loading_label();
+        let bottom = if compact { theme::NAV + 14.0 } else { 14.0 };
+        if let Some(status) = self.status.as_ref() {
+            let color = match status.kind {
+                crate::boxes::domain::StatusKind::Saved => p.muted,
+                crate::boxes::domain::StatusKind::Info => p.ok,
+                crate::boxes::domain::StatusKind::Error => p.error,
+            };
+            let notice = div()
+                .id("app-status")
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(p.hair)
+                .bg(p.panel)
+                .role(gpui::Role::Status)
+                .aria_label(status.text.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(loading.is_some(), |d| d.child(ui::spinner(13.0, color)))
+                        .child(ui_status_text(status.text.clone(), color)),
+                )
+                .relative()
+                .with_animation(
+                    "notice-in",
+                    gpui::Animation::new(std::time::Duration::from_millis(240)),
+                    |notice, t| {
+                        notice
+                            .top(px(10.0 * (1.0 - crate::shared::ui::motion::pop(t))))
+                            .opacity((0.45 + 2.0 * t).min(1.0))
+                    },
+                );
+            root = root.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(bottom))
+                    .flex()
+                    .justify_center()
+                    .child(notice),
+            );
+        } else if let Some(label) = loading {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(bottom))
+                    .flex()
+                    .justify_center()
+                    .child(ui::loading_pill("app-loading", label)),
+            );
         }
         if !window.is_maximized() {
             root = root.child(resize_bands(cx));

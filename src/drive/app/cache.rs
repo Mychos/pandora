@@ -1,6 +1,5 @@
 use gpui::SharedString;
 use pandora_core::vault::model::Entry;
-use zeroize::Zeroizing;
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,14 +7,14 @@ use crate::drive::domain::{DriveCache, DriveKind, DriveRow, DriveTreeCache, Driv
 use crate::shared::query::Query;
 use crate::shell::domain::Session;
 
-pub(crate) fn ensure_drive(session: &mut Session) {
+pub(crate) fn ensure_drive(session: &mut Session) -> bool {
     let revision = session.edit_version;
     if session.drive_cache.as_ref().is_some_and(|cache| {
         cache.revision == revision
             && cache.query == session.search
             && cache.folder.as_deref() == session.folder.as_deref()
     }) {
-        return;
+        return false;
     }
     let query = Query::new(&session.search);
     let blank = query.is_empty();
@@ -31,10 +30,11 @@ pub(crate) fn ensure_drive(session: &mut Session) {
             if let Some(cache) = session.drive_cache.as_mut() {
                 cache.revision = revision;
             }
-            return;
+            return false;
         }
     }
     let mut rows = Vec::new();
+    let mut needs_notes = false;
     let trail;
     let vault_name;
     {
@@ -76,14 +76,13 @@ pub(crate) fn ensure_drive(session: &mut Session) {
                                 .get(&note.id)
                                 .is_some_and(|(kept, _)| kept == digest);
                             if !fresh {
-                                let text = vault
-                                    .note_text(note)
-                                    .unwrap_or_else(|_| Zeroizing::new(String::new()));
-                                note_cache.insert(note.id.clone(), (digest.to_owned(), text));
+                                needs_notes = true;
+                                false
+                            } else {
+                                note_cache.get(&note.id).is_some_and(|(kept, text)| {
+                                    kept == digest && query.matches(text.as_str())
+                                })
                             }
-                            note_cache.get(&note.id).is_some_and(|(kept, text)| {
-                                kept == digest && query.matches(text.as_str())
-                            })
                         }
                     }
                     Entry::File(_) => false,
@@ -130,6 +129,7 @@ pub(crate) fn ensure_drive(session: &mut Session) {
         trail,
         vault_name,
     });
+    needs_notes
 }
 
 pub(crate) fn ensure_tree(session: &mut Session) {
@@ -300,6 +300,7 @@ fn drive_fingerprint(vault: &pandora_core::vault::model::Vault, include_bodies: 
 mod tests {
     use super::*;
     use pandora_core::vault::model::{File, Note, Vault};
+    use zeroize::Zeroizing;
 
     #[test]
     fn drive_fingerprint_tracks_folders_names_and_loaded_body() {

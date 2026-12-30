@@ -6,7 +6,9 @@ use gpui::Context;
 use crate::boxes::domain::Session;
 use crate::boxes::domain::disk::{CONFLICT, Disk};
 use crate::settings::domain as prefs;
-use crate::shell::views::state::{AfterSave, App, SaveCommand, SaveJob, SaveResult};
+use crate::shell::views::state::{
+    AfterSave, App, ExitAction, PendingExit, SaveCommand, SaveJob, SaveResult,
+};
 use pandora_core::shared::i18n::tf;
 use pandora_core::vault::model::Vault;
 use pandora_core::vault::store::Credentials;
@@ -152,6 +154,8 @@ impl App {
                 backup,
             });
         }
+        let saved_ok = saved.is_ok();
+        let saved_error = saved.as_ref().err().cloned();
         let mut failure = None;
         let mut matched = false;
         if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
@@ -203,47 +207,115 @@ impl App {
                 failure = Some(error.clone());
             }
         }
+        let cred_changed = self
+            .pending_creds
+            .as_ref()
+            .is_some_and(|(pending, _, _)| pending == &path);
+        if cred_changed {
+            let (_, creds, message) = self.pending_creds.take().unwrap();
+            self.op_kind = None;
+            if saved_ok {
+                if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                    s.creds = creds;
+                    pandora_core::vault::store::forget_stash(&path);
+                    self.set_status(message, crate::boxes::domain::StatusKind::Saved);
+                } else {
+                    self.fail("That box left the screen — nothing changed");
+                }
+            }
+        }
         if let Some(error) = failure {
             self.fail(tf("save failed: {error}", &[("error", &error)]));
+        } else if cred_changed && !saved_ok {
+            self.fail(tf(
+                "save failed: {error}",
+                &[("error", &saved_error.as_deref().unwrap_or(""))],
+            ));
+        }
+        let mut waiting = Vec::new();
+        for pending in std::mem::take(&mut self.bridge_saves) {
+            if pending.path != path {
+                waiting.push(pending);
+                continue;
+            }
+            if saved_ok {
+                if version >= pending.required {
+                    crate::bridge::domain::Bridge::reply(
+                        pending.stream,
+                        pending.id,
+                        &pending.response,
+                    );
+                    self.last_activity = Instant::now();
+                    if matches!(
+                        pending.response,
+                        pandora_core::bridge::protocol::Response::Saved { .. }
+                    ) {
+                        self.set_status(
+                            "Saved from the browser",
+                            crate::boxes::domain::StatusKind::Saved,
+                        );
+                    }
+                } else {
+                    waiting.push(pending);
+                }
+            } else {
+                crate::bridge::domain::Bridge::reply(
+                    pending.stream,
+                    pending.id,
+                    &pandora_core::bridge::protocol::Response::Error {
+                        message: saved_error
+                            .clone()
+                            .unwrap_or_else(|| "Saving failed".to_owned()),
+                    },
+                );
+            }
+        }
+        self.bridge_saves = waiting;
+        cx.notify();
+    }
+
+    pub fn request_exit(&mut self, action: ExitAction, cx: &mut Context<Self>) {
+        if self.pending_exit.is_some() || self.exit_ready.is_some() {
+            return;
+        }
+        self.save_all_async(cx);
+        let still_saving = self.pending_saves > 0
+            || self
+                .boxes
+                .session
+                .as_ref()
+                .is_some_and(|s| s.save_pending)
+            || self.boxes.tabs.iter().any(|s| s.save_pending);
+        if still_saving {
+            self.pending_exit = Some(PendingExit {
+                action,
+                deadline: Instant::now() + Duration::from_secs(5),
+            });
+        } else {
+            self.finish_exit(action, cx);
         }
         cx.notify();
     }
 
-    pub fn flush_all(&mut self, cx: &mut Context<Self>) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            self.poll_saves(cx);
-            {
-                let App {
-                    boxes,
-                    save_tx,
-                    pending_saves,
-                    ..
-                } = self;
-                if let Some(s) = boxes.session.as_mut()
-                    && !s.save_pending
-                    && (s.dirty || s.vault.seq == 0)
-                {
-                    queue_one(save_tx, pending_saves, s);
-                }
-                for s in boxes.tabs.iter_mut() {
-                    if !s.save_pending && (s.dirty || s.vault.seq == 0) {
-                        queue_one(save_tx, pending_saves, s);
-                    }
-                }
-            }
-            if self.pending_saves == 0 || Instant::now() >= deadline {
-                break;
-            }
-            match self.save_rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(result) => self.apply_save(result, cx),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    self.pending_saves = 0;
-                    break;
-                }
+    fn finish_exit(&mut self, action: ExitAction, cx: &mut Context<Self>) {
+        match action {
+            ExitAction::InstallUpdate => self.complete_install(cx),
+            ExitAction::CloseWindow | ExitAction::RestartUpdate => {
+                self.exit_ready = Some(action)
             }
         }
+    }
+
+    pub(super) fn poll_exit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pending) = self.pending_exit else {
+            return false;
+        };
+        if self.pending_saves > 0 && Instant::now() < pending.deadline {
+            return false;
+        }
+        self.pending_exit = None;
+        self.finish_exit(pending.action, cx);
+        true
     }
 
     pub fn resume_after_save(&mut self, cx: &mut Context<Self>) {
@@ -309,25 +381,4 @@ impl App {
             session.disk,
         );
     }
-}
-
-pub(crate) fn save_session(session: &mut Session) -> Result<(), String> {
-    if session.conflict {
-        return Err(CONFLICT.into());
-    }
-    if !session.dirty && session.vault.seq > 0 {
-        return Ok(());
-    }
-    let mut vault = session.snapshot();
-    if let Err(error) = session.disk.save(&session.path, &mut vault, &session.creds) {
-        session.conflict = error == CONFLICT;
-        session.save_failed = true;
-        return Err(error);
-    }
-    session.vault.reconcile(&vault);
-    session.save_failed = false;
-    session.dirty = false;
-    session.immediate = false;
-    session.last_edit = None;
-    Ok(())
 }

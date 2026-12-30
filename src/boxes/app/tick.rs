@@ -45,10 +45,21 @@ impl App {
                 }
             }
         }
+        if self.poll_recents() {
+            notify = true;
+        }
+        if self.poll_unlock_key(cx) {
+            notify = true;
+        }
         if self.poll_op(cx) {
             notify = true;
         }
         if self.pump_update() {
+            notify = true;
+        }
+        if self.update_restart {
+            self.update_restart = false;
+            self.request_exit(crate::shell::views::state::ExitAction::RestartUpdate, cx);
             notify = true;
         }
         if self.poll_pick(cx) {
@@ -83,10 +94,37 @@ impl App {
             self.preview_rx = None;
             notify = true;
         }
+        if self.poll_note(cx) {
+            notify = true;
+        }
+        if self.poll_drive_search(cx) {
+            notify = true;
+        }
+        if self.poll_file_kinds() {
+            notify = true;
+        }
+        if self.poll_health() {
+            notify = true;
+        }
+        if self.poll_meta() {
+            notify = true;
+        }
+        if self.poll_find() {
+            notify = true;
+        }
+        if self.poll_audio(cx) {
+            notify = true;
+        }
+        if self.poll_disk() {
+            notify = true;
+        }
         if self.poll_saves(cx) {
             notify = true;
         }
         self.resume_after_save(cx);
+        if self.poll_exit(cx) {
+            notify = true;
+        }
         self.poll_tasks(cx);
         if self.poll_yubikey(cx) {
             notify = true;
@@ -142,11 +180,10 @@ impl App {
         if autosave {
             self.schedule_save(cx);
         }
-        if self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.at.elapsed() > Duration::from_secs(5))
-        {
+        if self.status.as_ref().is_some_and(|s| {
+            s.at.elapsed() > Duration::from_secs(5)
+                && (s.kind != StatusKind::Info || self.loading_label().is_none())
+        }) {
             self.status = None;
             notify = true;
         }
@@ -180,14 +217,26 @@ impl App {
             } else {
                 self.unlock_waiting = false;
             }
-            let changed = self
-                .boxes
-                .session
-                .as_ref()
-                .is_some_and(|s| !s.conflict && !s.save_pending && s.disk.changed(&s.path));
-            if changed && let Some(s) = self.boxes.session.as_mut() {
-                s.conflict = true;
-                notify = true;
+            if self.disk_rx.is_none()
+                && let Some(s) = self
+                    .boxes
+                    .session
+                    .as_ref()
+                    .filter(|s| !s.conflict && !s.save_pending)
+            {
+                let path = s.path.clone();
+                let disk = s.disk.clone();
+                let (tx, rx) = mpsc::channel();
+                let worker_path = path.clone();
+                if std::thread::Builder::new()
+                    .name("pandora-disk-check".into())
+                    .spawn(move || {
+                        let _ = tx.send((worker_path.clone(), disk.changed(&worker_path)));
+                    })
+                    .is_ok()
+                {
+                    self.disk_rx = Some(rx);
+                }
             }
         }
         if let Some((fraction, at)) = self.audio_seek_pending
@@ -207,14 +256,26 @@ impl App {
             self.audio_pos = Duration::ZERO;
             self.audio_seek_pending = None;
         }
-        if self.op_kind.is_some() || notify {
+        if self.op_kind.is_some() || notify || self.loading_label().is_some() {
             cx.notify();
         }
     }
 
     pub fn poll_delay(&self) -> Duration {
         let active = self.op_kind.is_some()
+            || self.recents_loading
+            || self.unlock_key_rx.is_some()
+            || self.pending_exit.is_some()
             || self.pick_rx.is_some()
+            || self.share_busy
+            || self.recovery_busy
+            || self.note_rx.is_some()
+            || self.drive_search_rx.is_some()
+            || self.find_rx.is_some()
+            || self.audio_loading.is_some()
+            || self.audio_rx.is_some()
+            || self.health_rx.is_some()
+            || self.pending_tasks > 0
             || self.github_busy
             || self.github_rx.is_some()
             || self.preview_rx.is_some()
@@ -289,9 +350,18 @@ impl App {
     }
 
     pub(super) fn poll_pick(&mut self, cx: &mut Context<Self>) -> bool {
-        let result = self.pick_rx.as_ref().and_then(|(_, rx)| rx.try_recv().ok());
-        let Some(paths) = result else {
+        let Some((_, rx)) = self.pick_rx.as_ref() else {
             return false;
+        };
+        let paths = match rx.try_recv() {
+            Ok(paths) => paths,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pick_rx = None;
+                self.fail("The file chooser closed unexpectedly");
+                cx.notify();
+                return true;
+            }
         };
         let (kind, _) = self.pick_rx.take().unwrap();
         match kind {
@@ -330,16 +400,14 @@ impl App {
             }
             Pick::ShareOpen => {
                 if let Some(path) = paths.first() {
-                    self.share_file = Some(path.clone());
-                    self.share_error = None;
                     self.pending_field = Some(("share_passphrase", String::new()));
-                    self.show_share = true;
-                    cx.notify();
+                    self.load_share_info(path.clone(), cx);
                 }
             }
             Pick::SshKey => {
                 if let Some(path) = paths.first() {
                     let path = path.clone();
+                    self.set_status(t("Importing the key…"), StatusKind::Info);
                     let (tx, rx) = mpsc::channel();
                     std::thread::Builder::new()
                         .name("pandora-key".into())
@@ -370,14 +438,83 @@ impl App {
         true
     }
 
+    fn poll_meta(&mut self) -> bool {
+        let Some(rx) = self.meta_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok((path, size, backup)) => {
+                self.meta_rx = None;
+                if self.boxes.session.as_ref().is_some_and(|s| s.path == path) {
+                    self.box_meta =
+                        Some(crate::shell::views::state::BoxMeta { path, size, backup });
+                    return true;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.meta_rx = None,
+        }
+        false
+    }
+
+    fn poll_disk(&mut self) -> bool {
+        let Some(rx) = self.disk_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok((path, changed)) => {
+                self.disk_rx = None;
+                if changed
+                    && let Some(s) = self
+                        .boxes
+                        .session
+                        .as_mut()
+                        .filter(|s| s.path == path && !s.conflict && !s.save_pending)
+                {
+                    s.conflict = true;
+                    return true;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.disk_rx = None,
+        }
+        false
+    }
+
     pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
         loop {
             match self.task_rx.try_recv() {
-                Ok(reply) => self.apply_task(reply, cx),
+                Ok(reply) => {
+                    self.pending_tasks = self.pending_tasks.saturating_sub(1);
+                    self.apply_task(reply, cx)
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending_tasks = 0;
+                    break;
+                }
             }
         }
+    }
+
+    pub(crate) fn spawn_task(
+        &mut self,
+        name: &'static str,
+        job: impl FnOnce() -> crate::shell::views::state::BoxReply + Send + 'static,
+    ) -> bool {
+        let tx = self.task_tx.clone();
+        self.pending_tasks = self.pending_tasks.saturating_add(1);
+        if std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            })
+            .is_err()
+        {
+            self.pending_tasks = self.pending_tasks.saturating_sub(1);
+            return false;
+        }
+        true
     }
 
     fn apply_task(&mut self, reply: crate::shell::views::state::BoxReply, cx: &mut Context<Self>) {
@@ -469,29 +606,108 @@ impl App {
                 }
                 Err(error) => self.fail(error),
             },
-            BoxReply::Shared { path, result } => match result {
-                Ok(bundle) => {
-                    if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
-                        let placed =
-                            pandora_core::shared::utils::import::land(&mut s.vault, bundle);
-                        if placed.total() > 0 {
-                            s.mark_now();
+            BoxReply::Shared { job, path, result } => {
+                if job != self.share_job {
+                    return;
+                }
+                self.share_busy = false;
+                match result {
+                    Ok(bundle) => {
+                        if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                            let placed =
+                                pandora_core::shared::utils::import::land(&mut s.vault, bundle);
+                            if placed.total() > 0 {
+                                s.mark_now();
+                            }
+                            self.share_error = None;
+                            self.share_info = None;
+                            self.set_status(
+                                tf(
+                                    "{n} records opened from the share",
+                                    &[("n", &placed.total())],
+                                ),
+                                StatusKind::Saved,
+                            );
+                            self.show_share = false;
+                        } else {
+                            self.share_error = Some("That box left the screen".to_owned());
                         }
+                    }
+                    Err(error) => self.share_error = Some(error),
+                }
+            }
+            BoxReply::ShareInfo { job, path, result } => {
+                if job != self.share_job {
+                    return;
+                }
+                if self.share_file.as_ref() == Some(&path) {
+                    self.share_info = Some(result);
+                }
+            }
+            BoxReply::Sealed { job, result } => {
+                if job != self.share_job {
+                    return;
+                }
+                self.share_busy = false;
+                match result {
+                    Ok(path) => {
                         self.share_error = None;
                         self.set_status(
-                            tf(
-                                "{n} records opened from the share",
-                                &[("n", &placed.total())],
-                            ),
+                            tf("share saved to {path}", &[("path", &path.display())]),
                             StatusKind::Saved,
                         );
                         self.show_share = false;
-                    } else {
-                        self.share_error = Some("That box left the screen".to_owned());
+                        self.share_target = None;
+                        self.share_file = None;
+                        self.share_info = None;
+                    }
+                    Err(error) => self.share_error = Some(error),
+                }
+            }
+            BoxReply::Merged { result } => self.apply_merged(result, cx),
+            BoxReply::FilesAdded { path, result } => match result {
+                Ok((files, failed)) => {
+                    let added = files.len();
+                    if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path)
+                        && added > 0
+                    {
+                        s.vault.drive.extend(
+                            files
+                                .into_iter()
+                                .map(pandora_core::vault::model::Entry::File),
+                        );
+                        s.tab = Tab::Drive;
+                        s.mark_now();
+                    }
+                    if let Some(error) = failed {
+                        self.fail(error);
+                    } else if added == 1 {
+                        self.set_status(t("file added"), StatusKind::Saved);
+                    } else if added > 1 {
+                        self.set_status(tf("{n} files added", &[("n", &added)]), StatusKind::Saved);
                     }
                 }
-                Err(error) => self.share_error = Some(error),
+                Err(error) => self.fail(error),
             },
+            BoxReply::Recovery { path, result } => {
+                self.recovery_busy = false;
+                match result {
+                    Ok((code, creds)) => {
+                        if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                            s.creds = creds;
+                            s.mark_dirty();
+                            self.auth.code_shown = Some(code);
+                            self.set_status(
+                                "A recovery code was made — it is written with the next save",
+                                StatusKind::Saved,
+                            );
+                        } else {
+                            self.fail("That box left the screen");
+                        }
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
         }
         cx.notify();
     }
@@ -603,8 +819,7 @@ impl App {
                 Ok(GithubReply::Boxes(boxes)) => {
                     self.github_boxes = boxes;
                 }
-                Ok(GithubReply::Opened(path, repo, file, sha)) => {
-                    let key = prefs::box_key(&path.display().to_string());
+                Ok(GithubReply::Opened(path, repo, file, sha, key)) => {
                     let remote = prefs::Remote {
                         kind: prefs::GITHUB.to_owned(),
                         repo,

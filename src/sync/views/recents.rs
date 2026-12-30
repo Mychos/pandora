@@ -22,19 +22,23 @@ pub(crate) fn recents(app: &mut App, window: &mut Window, cx: &mut Context<App>)
         .collect();
     let mut list = div().w_full().flex().flex_col().gap(px(8.0));
     if rows.is_empty() {
-        list = list.child(
-            div()
-                .py(px(if compact { 10.0 } else { 28.0 }))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.0))
-                .child(ui::text(
-                    t("no box files on this computer yet — open one above, or create one"),
-                    12.5,
-                    p.faint,
-                )),
-        );
+        if app.recents_loading {
+            list = list.child(ui::loading_row(t("Loading recents…")));
+        } else {
+            list = list.child(
+                div()
+                    .py(px(if compact { 10.0 } else { 28.0 }))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(ui::text(
+                        t("no box files on this computer yet — open one above, or create one"),
+                        12.5,
+                        p.faint,
+                    )),
+            );
+        }
     } else {
         for r in rows {
             let path = r.path.clone();

@@ -3,7 +3,7 @@ use gpui::Context;
 use pandora_core::shared::i18n::{t, tf};
 
 use crate::boxes::domain::StatusKind;
-use crate::shell::views::state::App;
+use crate::shell::views::state::{App, ExitAction};
 
 use super::domain::Outcome;
 
@@ -29,7 +29,10 @@ impl App {
     }
 
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
-        self.flush_all(cx);
+        self.request_exit(ExitAction::InstallUpdate, cx);
+    }
+
+    pub(crate) fn complete_install(&mut self, cx: &mut Context<Self>) {
         let unsaved = self
             .boxes
             .session
@@ -37,6 +40,7 @@ impl App {
             .is_some_and(|s| s.conflict || s.dirty);
         if unsaved {
             self.fail(t("save or settle the open box before updating"));
+            cx.notify();
             return;
         }
         self.update.install();

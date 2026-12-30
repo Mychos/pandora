@@ -12,9 +12,19 @@ pub fn box_key(path: &str) -> String {
     pandora_core::vault::crypto::digest(canonical.to_string_lossy().as_bytes())
 }
 
+pub fn box_key_local(path: &str) -> String {
+    let path = Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    };
+    pandora_core::vault::crypto::digest(absolute.to_string_lossy().as_bytes())
+}
+
 fn adopt_key(key: &str) -> String {
     if key.contains('/') || key.contains('\\') {
-        box_key(key)
+        box_key_local(key)
     } else {
         key.to_owned()
     }

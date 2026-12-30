@@ -255,9 +255,16 @@ pub(super) fn content(
     let gutter = ui::gutter(&grid_handle, cx);
     let allow_drag = !window.last_input_was_touch();
     let search = app.fields["drive_search"].clone();
-    if let Some(s) = app.boxes.session.as_mut() {
-        crate::drive::app::ensure_drive(s);
+    let needs_notes = app
+        .boxes
+        .session
+        .as_mut()
+        .is_some_and(crate::drive::app::ensure_drive);
+    if needs_notes {
+        app.request_drive_notes(cx);
     }
+    app.request_file_kinds();
+    let searching_notes = app.drive_search_rx.is_some();
     let Some(s) = app.boxes.session.as_ref() else {
         return div().into_any_element();
     };
@@ -522,13 +529,16 @@ pub(super) fn content(
             }),
         );
     let area = if rows.is_empty() {
-        let empty = if s.search.trim().is_empty() {
+        let empty = if searching_notes {
+            ui::loading_row(t("Searching notes…")).into_any_element()
+        } else if s.search.trim().is_empty() {
             ui::empty(
                 t("this folder is empty"),
                 t("drop files here, or press + to add a note or file"),
             )
+            .into_any_element()
         } else {
-            ui::empty(t("nothing matches your search"), "")
+            ui::empty(t("nothing matches your search"), "").into_any_element()
         };
         area.child(empty)
     } else {
@@ -559,6 +569,9 @@ pub(super) fn content(
         .gap(px(if compact { 16.0 } else { 26.0 }))
         .child(header)
         .child(crumbs)
+        .when(searching_notes && !rows.is_empty(), |d| {
+            d.child(ui::loading_row(t("Searching notes…")))
+        })
         .child(area);
     body.into_any_element()
 }

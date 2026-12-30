@@ -27,14 +27,25 @@ impl App {
             self.github_busy = false;
         }
         self.box_meta = None;
+        self.meta_rx = None;
         self.health_cache = None;
+        self.health_rx = None;
         self.codes_cache = None;
         self.find_notes = Default::default();
         self.reset_all_custom_fields();
         self.previews.clear();
         self.preview_rx = None;
+        self.note_rx = None;
+        self.note_error = None;
+        self.pending_note_sync = false;
+        self.drive_search_rx = None;
+        self.kinds_rx = None;
+        self.find_rx = None;
+        self.disk_rx = None;
         self.bridge.picked = None;
         self.audio = None;
+        self.audio_loading = None;
+        self.audio_rx = None;
         self.boxes.active = 0;
         self.auth.code_shown = None;
         self.generator.out.zeroize();
@@ -45,9 +56,7 @@ impl App {
         self.show_qr = false;
         self.prefs_open = false;
         self.show_general = false;
-        self.show_share = false;
-        self.share_target = None;
-        self.share_error = None;
+        self.reset_share();
         self.row_menu = None;
         self.dropdown = None;
         self.show_import = false;
@@ -86,12 +95,11 @@ impl App {
                 self.boxes.session = order.pop();
                 self.boxes.tabs = order;
             }
-        } else if let Some(session) = self
-            .boxes
-            .tabs
-            .get_mut(index)
-            .map(|s| Session::fresh(s.path.clone(), s.creds.clone(), s.vault.clone()))
-        {
+        } else if let Some(session) = self.boxes.tabs.get(index).map(|s| {
+            let mut fresh = Session::fresh(s.path.clone(), s.creds.clone(), s.vault.clone());
+            fresh.key = s.key.clone();
+            fresh
+        }) {
             self.boxes.session = Some(session);
         }
         if let Some(s) = self.boxes.session.as_mut() {
@@ -99,6 +107,15 @@ impl App {
         }
         self.reset_all_custom_fields();
         self.refresh_box_meta();
+        self.note_rx = None;
+        self.note_error = None;
+        self.pending_note_sync = false;
+        self.drive_search_rx = None;
+        self.kinds_rx = None;
+        self.audio_loading = None;
+        self.audio_rx = None;
+        self.preview_rx = None;
+        self.health_rx = None;
         self.find = Default::default();
         self.find_notes = Default::default();
         self.screen = Screen::Main;
@@ -179,6 +196,12 @@ impl App {
             .is_err()
         {
             self.fail("Could not delete the box file: saving is unavailable");
+        } else {
+            self.pending_tasks = self.pending_tasks.saturating_add(1);
+            self.set_status(
+                pandora_core::shared::i18n::t("Deleting the box file…"),
+                StatusKind::Info,
+            );
         }
         cx.notify();
     }
@@ -198,27 +221,28 @@ impl App {
         let disk = s.disk.clone();
         let save_first = s.dirty || s.vault.seq == 0;
         let mut vault = s.snapshot();
-        let tx = self.task_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("pandora-restore".into())
-            .spawn(move || {
-                let result = (|| -> Result<pandora_core::vault::model::Vault, String> {
-                    if save_first {
-                        disk.save(&path, &mut vault, &creds)?;
-                    }
-                    store::restore(&path, &creds).map_err(|error| {
-                        tf(
-                            "the copy beside the box does not open with this box's key: {error}",
-                            &[("error", &error)],
-                        )
-                    })
-                })();
-                let _ = tx.send(crate::shell::views::state::BoxReply::Restored {
-                    path,
-                    edit_version,
-                    result,
-                });
-            });
+        self.set_status(
+            pandora_core::shared::i18n::t("Restoring the previous version…"),
+            StatusKind::Info,
+        );
+        self.spawn_task("pandora-restore", move || {
+            let result = (|| -> Result<pandora_core::vault::model::Vault, String> {
+                if save_first {
+                    disk.save(&path, &mut vault, &creds)?;
+                }
+                store::restore(&path, &creds).map_err(|error| {
+                    tf(
+                        "the copy beside the box does not open with this box's key: {error}",
+                        &[("error", &error)],
+                    )
+                })
+            })();
+            crate::shell::views::state::BoxReply::Restored {
+                path,
+                edit_version,
+                result,
+            }
+        });
         cx.notify();
     }
 }
@@ -346,8 +370,7 @@ impl App {
             return true;
         }
         if self.show_share {
-            self.show_share = false;
-            self.share_target = None;
+            self.reset_share();
             cx.notify();
             return true;
         }

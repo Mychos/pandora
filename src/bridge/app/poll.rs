@@ -8,7 +8,7 @@ use pandora_core::shared::i18n::t;
 use crate::boxes::domain::StatusKind;
 use crate::bridge::domain::{APPROVAL, Bridge, Waiting};
 use crate::settings::domain as prefs;
-use crate::shell::views::state::App;
+use crate::shell::views::state::{App, BridgeSave};
 impl App {
     pub fn forget_browser(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.prefs.browsers.len() {
@@ -79,7 +79,22 @@ impl App {
             self.set_status(t("locked from the browser"), StatusKind::Info);
             return;
         }
-        let response = self.bridge_answer(request);
+        self.deliver_request(stream, id, request, cx);
+    }
+
+    fn deliver_request(
+        &mut self,
+        stream: Stream,
+        id: Option<u64>,
+        request: Request,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (response, save_path) = self.bridge_answer(request);
+        if let Some(path) = save_path
+            && !matches!(response, Response::Error { .. })
+        {
+            return self.queue_bridge_save(path, stream, id, response, cx);
+        }
         let saved = matches!(response, Response::Saved { .. });
         Bridge::reply(stream, id, &response);
         self.last_activity = Instant::now();
@@ -87,6 +102,87 @@ impl App {
             self.set_status(t("saved from the browser"), StatusKind::Saved);
             cx.notify();
         }
+        saved
+    }
+
+    fn queue_bridge_save(
+        &mut self,
+        path: std::path::PathBuf,
+        stream: Stream,
+        id: Option<u64>,
+        response: Response,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(s) = self
+            .boxes
+            .session
+            .as_mut()
+            .filter(|s| s.path == path)
+            .or_else(|| self.boxes.tabs.iter_mut().find(|s| s.path == path))
+        else {
+            Bridge::reply(
+                stream,
+                id,
+                &Response::Error {
+                    message: "That box is not open".to_owned(),
+                },
+            );
+            return false;
+        };
+        if s.conflict {
+            Bridge::reply(
+                stream,
+                id,
+                &Response::Error {
+                    message: "The box has a disk conflict".to_owned(),
+                },
+            );
+            return false;
+        }
+        if !s.dirty && s.vault.seq > 0 {
+            Bridge::reply(stream, id, &response);
+            self.last_activity = Instant::now();
+            return true;
+        }
+        let required = s.edit_version;
+        let already = s.save_pending;
+        let version = s.edit_version;
+        let vault = s.snapshot();
+        let creds = s.creds.clone();
+        let disk = s.disk.clone();
+        if !already {
+            if !self.send_save(path.clone(), vault, creds, version, disk) {
+                Bridge::reply(
+                    stream,
+                    id,
+                    &Response::Error {
+                        message: "Saving is unavailable".to_owned(),
+                    },
+                );
+                return false;
+            }
+            if let Some(s) = self
+                .boxes
+                .session
+                .as_mut()
+                .filter(|s| s.path == path)
+                .or_else(|| self.boxes.tabs.iter_mut().find(|s| s.path == path))
+            {
+                s.save_pending = true;
+                s.save_version = version;
+                s.save_failed = false;
+            }
+        }
+        self.bridge_saves.push(BridgeSave {
+            path,
+            required,
+            stream,
+            id,
+            response,
+        });
+        self.set_status(t("Saving from the browser…"), StatusKind::Info);
+        cx.notify();
+        true
     }
 
     pub fn resolve_bridge(&mut self, allow: bool, remember: bool, cx: &mut Context<Self>) {
@@ -116,17 +212,10 @@ impl App {
             self.set_status(t("locked from the browser"), StatusKind::Info);
             return;
         }
-        let response = self.bridge_answer(waiting.request);
-        let saved = matches!(response, Response::Saved { .. });
-        Bridge::reply(waiting.stream, waiting.id, &response);
-        self.set_status(
-            if saved {
-                "Saved from the browser"
-            } else {
-                "Browser allowed to read this box"
-            },
-            StatusKind::Saved,
-        );
-        cx.notify();
+        let saved = self.deliver_request(waiting.stream, waiting.id, waiting.request, cx);
+        if !saved {
+            self.set_status("Browser allowed to read this box", StatusKind::Saved);
+            cx.notify();
+        }
     }
 }

@@ -110,6 +110,25 @@ pub enum FileKind {
     Other,
 }
 
+pub fn file_kind_by_name(name: &str) -> FileKind {
+    if is_audio(name) {
+        FileKind::Audio
+    } else if is_video(name) {
+        FileKind::Video
+    } else if is_archive(name) {
+        FileKind::Archive
+    } else if is_code(name) {
+        FileKind::Code
+    } else if matches!(
+        extension(name).as_str(),
+        "txt" | "md" | "markdown" | "log" | "csv" | "tsv" | "rst"
+    ) {
+        FileKind::Text
+    } else {
+        FileKind::Other
+    }
+}
+
 pub fn file_kind(name: &str, data: &[u8]) -> FileKind {
     if matches!(
         image::guess_format(data),

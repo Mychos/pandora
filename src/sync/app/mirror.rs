@@ -56,8 +56,7 @@ impl App {
         let Some(s) = self.boxes.session.as_mut() else {
             return;
         };
-        let path = s.path.clone();
-        let key = prefs::box_key(&path.display().to_string());
+        let key = s.key.clone();
         let remote = Remote {
             kind: FOLDER.to_owned(),
             repo: String::new(),
@@ -79,7 +78,7 @@ impl App {
         let Some(s) = self.boxes.session.as_mut() else {
             return;
         };
-        let key = prefs::box_key(&s.path.display().to_string());
+        let key = s.key.clone();
         self.prefs.remotes.remove(&key);
         prefs::save_async(&self.prefs);
         s.remote = None;

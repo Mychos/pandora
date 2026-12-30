@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use gpui::Context;
-use pandora_core::vault::model::{Entry, File, now_secs};
+use pandora_core::vault::model::{File, now_secs};
 
-use crate::boxes::domain::{Screen, StatusKind, Tab};
-use crate::shell::views::state::{App, Pick};
+use crate::boxes::domain::Screen;
+use crate::shell::views::state::{App, BoxReply, Pick};
 use pandora_core::shared::i18n::{t, tf};
 
 impl App {
@@ -15,10 +15,17 @@ impl App {
         folder: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let now = now_secs();
-        let mut added = 0usize;
-        let mut failed: Option<String> = None;
-        if let Some(s) = self.boxes.session.as_mut() {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(session_path) = self.boxes.session.as_ref().map(|s| s.path.clone()) else {
+            return;
+        };
+        self.set_status(t("Adding files…"), crate::boxes::domain::StatusKind::Info);
+        let started = self.spawn_task("pandora-files", move || {
+            let now = now_secs();
+            let mut files = Vec::with_capacity(paths.len());
+            let mut failed = None;
             for path in paths {
                 let name = path
                     .file_name()
@@ -33,25 +40,24 @@ impl App {
                 };
                 let mut entry = File::new_pending(name, path, meta.len(), false, now);
                 entry.folder = folder.clone();
-                s.vault.drive.push(Entry::File(entry));
-                added += 1;
+                files.push(entry);
             }
-            if added > 0 {
-                s.tab = Tab::Drive;
-                s.mark_now();
-            }
-        }
-        if let Some(error) = failed {
-            self.fail(error);
-        }
-        if added > 0 {
-            if added == 1 {
-                self.set_status(t("file added"), StatusKind::Saved);
+            let result = if files.is_empty()
+                && let Some(error) = failed.take()
+            {
+                Err(error)
             } else {
-                self.set_status(tf("{n} files added", &[("n", &added)]), StatusKind::Saved);
+                Ok((files, failed))
+            };
+            BoxReply::FilesAdded {
+                path: session_path,
+                result,
             }
-            cx.notify();
+        });
+        if !started {
+            self.fail("Could not start adding the files");
         }
+        cx.notify();
     }
 
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {

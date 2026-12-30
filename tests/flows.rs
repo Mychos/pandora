@@ -207,6 +207,17 @@ fn tabs_editing_search_clipboard_and_lock(cx: &mut TestAppContext) {
     cx.simulate_input("github");
     cx.run_until_parked();
     frame(cx);
+    for _ in 0..200 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| !app.find.rows.is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    frame(cx);
     app.read_with(cx, |app, _| assert!(app.find.query.contains("github")));
     click(cx, "find-copy-0");
     app.read_with(cx, |app, _| {
@@ -1297,6 +1308,15 @@ fn disk_conflict_requires_a_choice_before_saving(cx: &mut TestAppContext) {
         app.update(cx, |app, cx| {
             app.last_second = 0;
             app.tick(cx);
+        });
+        for _ in 0..200 {
+            app.update(cx, |app, cx| app.tick(cx));
+            if app.read_with(cx, |app, _| app.boxes.session.as_ref().unwrap().conflict) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.read_with(cx, |app, _| {
             assert!(
                 app.boxes.session.as_ref().unwrap().conflict,
                 "an idle external write is seen before any save"
@@ -1307,7 +1327,7 @@ fn disk_conflict_requires_a_choice_before_saving(cx: &mut TestAppContext) {
             let s = app.boxes.session.as_mut().unwrap();
             s.vault.logins.push(Login::new(2));
             s.mark_now();
-            app.flush_all(cx);
+            app.save_all_async(cx);
             let s = app.boxes.session.as_ref().unwrap();
             assert!(s.conflict && s.dirty);
         });
@@ -1333,7 +1353,19 @@ fn disk_conflict_requires_a_choice_before_saving(cx: &mut TestAppContext) {
         }
         app.update(cx, |app, cx| {
             assert!(!app.boxes.session.as_ref().unwrap().conflict);
-            app.flush_all(cx);
+            app.save_all_async(cx);
+        });
+        for _ in 0..200 {
+            app.update(cx, |app, cx| app.tick(cx));
+            if app.read_with(cx, |app, _| {
+                let s = app.boxes.session.as_ref().unwrap();
+                !s.dirty && !s.save_pending
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.read_with(cx, |app, _| {
             assert!(!app.boxes.session.as_ref().unwrap().dirty);
         });
         assert_ne!(std::fs::read(&path).unwrap(), before);
@@ -1562,4 +1594,349 @@ fn entry_modal_close_aligns_with_its_trailing_icons(cx: &mut TestAppContext) {
     cx.run_until_parked();
     frame(cx);
     check(cx, "entry", &["entry-delete", "entry-user-copy"]);
+}
+
+#[gpui::test]
+fn cold_notes_load_and_search_off_the_ui_thread(cx: &mut TestAppContext) {
+    use pandora_core::vault::store;
+    let _guard = SERIAL.lock().unwrap();
+    let dir = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    frame(cx);
+
+    let path = dir.join("cold-notes.pandora");
+    let _ = std::fs::remove_file(&path);
+    let (creds, mut vault) = store::create(&path, "Cold", "master-pass-123", None).unwrap();
+    let mut note = Note::new(1);
+    note.id = "cold-note".to_owned();
+    note.name = "Journal".to_owned();
+    note.body = Zeroizing::new("needle in the note body".to_owned());
+    vault.drive.push(Entry::Note(note));
+    let mut second = Note::new(1);
+    second.id = "find-note".to_owned();
+    second.name = "Hidden".to_owned();
+    second.body = Zeroizing::new("find-secret-body".to_owned());
+    vault.drive.push(Entry::Note(second));
+    store::save(&path, &mut vault, &creds).unwrap();
+    let loaded = store::load(&path, &creds).unwrap();
+    assert!(
+        loaded.drive.iter().all(
+            |entry| matches!(entry, Entry::Note(note) if !note.loaded && note.record.is_some())
+        ),
+        "a box read back from disk keeps its note bodies encrypted"
+    );
+    app.update(cx, |app, cx| app.enter(creds, loaded, path, cx));
+    cx.run_until_parked();
+    frame(cx);
+
+    click(cx, "tab-Files");
+    app.update(cx, |app, cx| {
+        app.status = None;
+        app.boxes.session.as_mut().unwrap().search = "needle".to_owned();
+        cx.notify();
+    });
+    frame(cx);
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.drive_search_rx.is_some(),
+            "note search runs in the background"
+        );
+        assert_eq!(app.loading_label().as_deref(), Some("Searching notes…"));
+    });
+    assert!(
+        cx.debug_bounds("app-loading").is_some(),
+        "searching note text shows a loading indicator"
+    );
+    for _ in 0..200 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.drive_search_rx.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    frame(cx);
+    assert!(cx.debug_bounds("drive-card-cold-note").is_some());
+    let cached_note = app.read_with(cx, |app, _| {
+        app.boxes
+            .session
+            .as_ref()
+            .unwrap()
+            .note_cache
+            .contains_key("cold-note")
+    });
+    assert!(
+        cached_note,
+        "the background search caches the decrypted body"
+    );
+
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        s.search.clear();
+        s.folder = None;
+        cx.notify();
+    });
+    frame(cx);
+    click(cx, "drive-card-cold-note");
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.note_rx.is_some(),
+            "opening a cold note loads it in the background"
+        );
+        assert_eq!(app.loading_label().as_deref(), Some("Reading the note…"));
+    });
+    for _ in 0..200 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.note_rx.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        let s = app.boxes.session.as_ref().unwrap();
+        let note = s
+            .vault
+            .drive
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Note(note) if note.id == "cold-note" => Some(note),
+                _ => None,
+            })
+            .unwrap();
+        assert!(note.loaded);
+        assert_eq!(note.body.as_str(), "needle in the note body");
+    });
+    frame(cx);
+    app.read_with(cx, |app, cx| {
+        assert_eq!(
+            app.area_value("drive_body", cx),
+            ui::obscure("needle in the note body")
+        );
+    });
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.find.open = true;
+        app.find.query = "find-secret".to_owned();
+        app.find.at = 0;
+        cx.notify();
+    });
+    frame(cx);
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.find_rx.is_some(),
+            "whole-box search decrypts notes off the UI thread"
+        );
+    });
+    for _ in 0..200 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| {
+            app.find_rx.is_none() && !app.find.rows.is_empty()
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    frame(cx);
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.find.rows.len(), 1);
+        assert_eq!(app.find.rows[0].name, "Hidden");
+    });
+    assert!(cx.debug_bounds("find-row-0").is_some());
+}
+
+#[gpui::test]
+fn password_change_saves_off_the_ui_thread(cx: &mut TestAppContext) {
+    use pandora::shell::views::state::OpKind;
+    use pandora_core::vault::store;
+    let _guard = SERIAL.lock().unwrap();
+    let dir = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    frame(cx);
+    let path = dir.join("rotate.pandora");
+    let _ = std::fs::remove_file(&path);
+    let (creds, vault) = store::create(&path, "Rotate", "master-pass-123", None).unwrap();
+    app.update(cx, |app, cx| app.enter(creds, vault, path.clone(), cx));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_field("change_current", "master-pass-123", window, cx);
+            app.set_field("change_new", "new-master-pass-456", window, cx);
+            app.set_field("change_confirm", "new-master-pass-456", window, cx);
+            app.change_password(cx);
+            assert!(matches!(app.op_kind, Some(OpKind::ChangePassword)));
+        });
+    });
+    for _ in 0..1000 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.op_kind.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        assert!(app.op_kind.is_none(), "the password change finished");
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some("Password updated")
+        );
+    });
+    assert!(store::open(&path, "new-master-pass-456", None).is_ok());
+    assert!(store::open(&path, "master-pass-123", None).is_err());
+}
+
+#[gpui::test]
+fn closing_saves_async_with_visible_feedback(cx: &mut TestAppContext) {
+    use pandora::shell::views::state::ExitAction;
+    use pandora_core::vault::store;
+    let _guard = SERIAL.lock().unwrap();
+    let dir = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    frame(cx);
+    let path = dir.join("closing-async.pandora");
+    let _ = std::fs::remove_file(&path);
+    let (creds, vault) = store::create(&path, "Closing", "master-pass-123", None).unwrap();
+    let box_creds = creds.clone();
+    app.update(cx, |app, cx| app.enter(creds, vault, path.clone(), cx));
+    cx.run_until_parked();
+    frame(cx);
+    app.update(cx, |app, cx| {
+        let s = app.boxes.session.as_mut().unwrap();
+        let mut login = Login::new(1);
+        login.id = "saved-on-close".to_owned();
+        login.name = "Saved on close".to_owned();
+        s.vault.logins.push(login);
+        s.mark_now();
+        app.request_exit(ExitAction::CloseWindow, cx);
+        assert!(app.pending_exit.is_some());
+        assert_eq!(app.loading_label().as_deref(), Some("Saving…"));
+        assert!(app.exit_ready.is_none());
+    });
+    for _ in 0..400 {
+        app.update(cx, |app, cx| app.tick(cx));
+        if app.read_with(cx, |app, _| {
+            let session = app.boxes.session.as_ref().unwrap();
+            app.pending_exit.is_none()
+                && !session.save_pending
+                && !session.dirty
+                && app.pending_saves == 0
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.update(cx, |app, cx| {
+        let session = app.boxes.session.as_ref().unwrap();
+        assert!(
+            app.pending_exit.is_none() && !session.save_pending && !session.dirty,
+            "the save finished asynchronously"
+        );
+        assert_eq!(app.loading_label(), None);
+        app.exit_ready = None;
+        app.request_exit(ExitAction::CloseWindow, cx);
+        assert_eq!(app.exit_ready, Some(ExitAction::CloseWindow));
+        app.exit_ready = None;
+        cx.notify();
+    });
+    let saved = store::load(&path, &box_creds).unwrap();
+    assert!(saved.logins.iter().any(|login| login.id == "saved-on-close"));
+    app.update(cx, |app, cx| app.lock(cx));
+}
+
+#[gpui::test]
+fn picker_and_share_show_loading_feedback(cx: &mut TestAppContext) {
+    let _guard = SERIAL.lock().unwrap();
+    let dir = home();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+    });
+    let (app, cx) = cx.add_window_view(App::boot);
+    cx.run_until_parked();
+    frame(cx);
+
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+    app.update(cx, |app, cx| {
+        app.pick_rx = Some((pandora::shell::views::state::Pick::BoxFile, rx));
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.loading_label().as_deref(),
+            Some("Opening file chooser…")
+        );
+    });
+    frame(cx);
+    assert!(
+        cx.debug_bounds("app-loading").is_some(),
+        "an open file chooser shows a loading indicator"
+    );
+    drop(tx);
+    app.update(cx, |app, cx| {
+        app.pick_rx = None;
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.loading_label(), None);
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("app-loading").is_none());
+
+    let share = dir.join("plain-share.txt");
+    std::fs::write(&share, b"not a share").unwrap();
+    app.update(cx, |app, cx| {
+        app.reset_share();
+        app.load_share_info(share.clone(), cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.show_share);
+        assert!(app.share_info.is_none());
+        assert_eq!(app.loading_label().as_deref(), Some("Working…"));
+    });
+    frame(cx);
+    assert!(
+        cx.debug_bounds("app-loading").is_some(),
+        "reading share metadata shows a loading indicator"
+    );
+    for _ in 0..200 {
+        app.update(cx, |app, cx| {
+            app.tick(cx);
+            cx.notify();
+        });
+        if app.read_with(cx, |app, _| app.share_info.is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.share_info, Some(Ok(None))));
+        assert_eq!(app.loading_label(), None);
+    });
+    frame(cx);
 }

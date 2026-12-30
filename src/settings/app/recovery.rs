@@ -1,32 +1,32 @@
 use gpui::{Context, Window};
 
-use crate::boxes::domain::StatusKind;
-use crate::shell::views::state::App;
+use crate::shell::views::state::{App, BoxReply};
 impl App {
     pub fn make_recovery(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.boxes.session.as_ref().map(|s| s.path.clone()) else {
+        if self.recovery_busy {
+            return;
+        }
+        let Some((path, mut creds)) = self
+            .boxes
+            .session
+            .as_ref()
+            .map(|s| (s.path.clone(), s.creds.clone()))
+        else {
             return;
         };
-        let code = pandora_core::vault::recovery::make_code();
-        let box_id = match pandora_core::vault::store::box_id(&path) {
-            Ok(id) => id,
-            Err(e) => {
-                self.fail(e);
-                return;
-            }
-        };
-        if let Some(s) = self.boxes.session.as_mut() {
-            match pandora_core::vault::store::set_recovery(&mut s.creds, &code, &box_id) {
-                Ok(()) => {
-                    s.mark_dirty();
-                    self.auth.code_shown = Some(code);
-                    self.set_status(
-                        "A recovery code was made — it is written with the next save",
-                        StatusKind::Saved,
-                    );
-                }
-                Err(e) => self.fail(e),
-            }
+        self.recovery_busy = true;
+        let started = self.spawn_task("pandora-recovery", move || {
+            let result = (|| {
+                let code = pandora_core::vault::recovery::make_code();
+                let box_id = pandora_core::vault::store::box_id(&path)?;
+                pandora_core::vault::store::set_recovery(&mut creds, &code, &box_id)?;
+                Ok((code, creds))
+            })();
+            BoxReply::Recovery { path, result }
+        });
+        if !started {
+            self.recovery_busy = false;
+            self.fail("Could not start making the recovery code");
         }
         cx.notify();
     }

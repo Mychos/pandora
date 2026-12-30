@@ -33,17 +33,15 @@ impl App {
             Kind::Login => self.sync_login_fields(window, cx),
             Kind::Otp => self.sync_otp_fields(window, cx),
             Kind::Note | Kind::File => {
-                let result = if let Some(s) = self.boxes.session.as_mut() {
-                    let result = s.vault.ensure_note(id);
+                if let Some(s) = self.boxes.session.as_mut() {
                     s.editing_entry = Some(id.to_owned());
-                    result
-                } else {
-                    Ok(())
-                };
-                if let Err(e) = result {
-                    self.fail(e);
                 }
                 self.sync_drive_fields(window, cx);
+                if kind == Kind::Note {
+                    self.load_note_text(id, cx);
+                } else {
+                    self.load_preview(id, cx);
+                }
             }
             Kind::Passkey => {}
         }

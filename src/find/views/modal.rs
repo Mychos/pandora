@@ -27,6 +27,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
         let next = offset.clamp((top + row_h - height).max(0.0), top);
         scroll_handle.set_offset(gpui::point(px(0.0), px(-next)));
     }
+    let loading = app.find.loading || app.find_rx.is_some();
     let rows = &app.find.rows;
     let mut list = div()
         .id("find-list")
@@ -40,6 +41,8 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
                 t("search the whole box"),
                 t("names, users, addresses, notes, files and codes"),
             ));
+        } else if loading {
+            list = list.child(ui::loading_row(t("Searching…")));
         } else {
             list = list.child(ui::empty(t("nothing matches your search"), ""));
         }
@@ -57,6 +60,7 @@ pub fn modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> Optio
             list = list.child(
                 div()
                     .id(ElementId::Name(format!("find-row-{index}").into()))
+                    .debug_selector(move || format!("find-row-{index}"))
                     .w_full()
                     .flex_none()
                     .h(px(row_h))

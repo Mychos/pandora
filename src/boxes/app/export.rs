@@ -14,25 +14,29 @@ impl App {
             self.confirm,
             Some(crate::boxes::domain::Confirm::ExportCsv { neutral: true })
         );
-        let tx = self.task_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("pandora-export".into())
-            .spawn(move || {
-                let result = (|| -> Result<String, String> {
-                    let text = csv_export(&vault);
-                    let dir = dirs_download();
-                    let name = if neutral {
-                        "pandora-export.csv".to_owned()
-                    } else {
-                        format!("{}.csv", sanitize_file(&vault.name))
-                    };
-                    let path = dir.join(name);
-                    std::fs::write(&path, text.as_bytes())
-                        .map_err(|e| format!("Cannot write export: {e}"))?;
-                    Ok(format!("Exported to {}", path.display()))
-                })();
-                let _ = tx.send(crate::shell::views::state::BoxReply::Exported { result });
-            });
+        self.set_status(
+            pandora_core::shared::i18n::t("Exporting…"),
+            crate::boxes::domain::StatusKind::Info,
+        );
+        let started = self.spawn_task("pandora-export", move || {
+            let result = (|| -> Result<String, String> {
+                let text = csv_export(&vault);
+                let dir = dirs_download();
+                let name = if neutral {
+                    "pandora-export.csv".to_owned()
+                } else {
+                    format!("{}.csv", sanitize_file(&vault.name))
+                };
+                let path = dir.join(name);
+                std::fs::write(&path, text.as_bytes())
+                    .map_err(|e| format!("Cannot write export: {e}"))?;
+                Ok(format!("Exported to {}", path.display()))
+            })();
+            crate::shell::views::state::BoxReply::Exported { result }
+        });
+        if !started {
+            self.fail("Could not start the export");
+        }
         cx.notify();
     }
 
@@ -42,31 +46,35 @@ impl App {
         };
         let vault = s.vault.clone();
         let id = id.to_owned();
-        let tx = self.task_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("pandora-export".into())
-            .spawn(move || {
-                let result = (|| -> Result<String, String> {
-                    let Some(pandora_core::vault::model::Entry::File(file)) =
-                        vault.drive.iter().find(|e| e.id() == id)
-                    else {
-                        return Err("Cannot read the file".to_owned());
-                    };
-                    let dir = dirs_download();
-                    let path = dir.join(crate::drive::domain::export_name(
-                        &file.name, &file.id, neutral,
-                    ));
-                    let mut sink = pandora_core::vault::store::private_sink(&path)
-                        .map_err(|e| format!("Export failed: {e}"))?;
-                    vault
-                        .copy_file_to(file, &mut sink)
-                        .map_err(|e| format!("Export failed: {e}"))?;
-                    use std::io::Write;
-                    sink.flush().map_err(|e| format!("Export failed: {e}"))?;
-                    Ok(format!("Saved to {}", path.display()))
-                })();
-                let _ = tx.send(crate::shell::views::state::BoxReply::Exported { result });
-            });
+        self.set_status(
+            pandora_core::shared::i18n::t("Exporting…"),
+            crate::boxes::domain::StatusKind::Info,
+        );
+        let started = self.spawn_task("pandora-export", move || {
+            let result = (|| -> Result<String, String> {
+                let Some(pandora_core::vault::model::Entry::File(file)) =
+                    vault.drive.iter().find(|e| e.id() == id)
+                else {
+                    return Err("Cannot read the file".to_owned());
+                };
+                let dir = dirs_download();
+                let path = dir.join(crate::drive::domain::export_name(
+                    &file.name, &file.id, neutral,
+                ));
+                let mut sink = pandora_core::vault::store::private_sink(&path)
+                    .map_err(|e| format!("Export failed: {e}"))?;
+                vault
+                    .copy_file_to(file, &mut sink)
+                    .map_err(|e| format!("Export failed: {e}"))?;
+                use std::io::Write;
+                sink.flush().map_err(|e| format!("Export failed: {e}"))?;
+                Ok(format!("Saved to {}", path.display()))
+            })();
+            crate::shell::views::state::BoxReply::Exported { result }
+        });
+        if !started {
+            self.fail("Could not start the export");
+        }
         cx.notify();
     }
 }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 pub struct Session {
     pub path: PathBuf,
+    pub key: String,
     pub creds: Credentials,
     pub vault: Vault,
     pub dirty: bool,
@@ -51,6 +52,7 @@ impl Session {
         Self {
             disk: crate::boxes::domain::disk::Disk::new(&path),
             path,
+            key: String::new(),
             creds,
             vault,
             dirty: false,

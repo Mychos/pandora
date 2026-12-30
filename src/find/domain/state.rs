@@ -19,6 +19,7 @@ pub struct FindState {
     pub at: usize,
     pub reveal_selection: bool,
     pub needs_focus: bool,
+    pub loading: bool,
     pub rows: Vec<Row>,
     pub key: Option<FindKey>,
 }

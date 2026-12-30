@@ -38,6 +38,10 @@ impl App {
         if self.qr_rx.is_some() {
             return;
         }
+        self.set_status(
+            t("Reading the QR code…"),
+            crate::boxes::domain::StatusKind::Info,
+        );
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("pandora-qr".into())
@@ -73,6 +77,10 @@ impl App {
         if self.qr_rx.is_some() {
             return;
         }
+        self.set_status(
+            t("Reading the QR code…"),
+            crate::boxes::domain::StatusKind::Info,
+        );
         let path = path.to_path_buf();
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()

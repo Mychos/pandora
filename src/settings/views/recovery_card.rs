@@ -60,9 +60,23 @@ pub(crate) fn recovery_card(app: &mut App, cx: &mut Context<App>) -> AnyElement 
     } else {
         t("Make a recovery code")
     };
+    let busy = app.recovery_busy;
+    let make = if busy {
+        ui::busy_primary("recovery-make", t("Making the recovery code…"))
+    } else {
+        ui::button(
+            "recovery-make",
+            label,
+            Some(Icon::Key),
+            ui::Kind::Secondary,
+            true,
+            cx.listener(|this, _, _, cx| this.make_recovery(cx)),
+        )
+        .w_full()
+    };
     div().flex().flex_col().gap(px(8.0))
         .child(ui::hint(t("a printed code opens this box when the master password is gone — write it down and keep it away from the box")))
-        .child(ui::button("recovery-make", label, Some(Icon::Key), ui::Kind::Secondary, true, cx.listener(|this, _, _, cx| this.make_recovery(cx))).w_full())
-        .when(has, |d| d.child(ui::hint(t("changing the master password or the key drops this code: make a new one after"))))
+        .child(make)
+        .when(has, |d| d.child(ui::hint(t("making a new code stops the old one"))))
         .into_any_element()
 }

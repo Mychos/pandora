@@ -248,9 +248,17 @@ pub(crate) fn windowbar(
                 height,
                 false,
                 cx.listener(|this, _, window, cx| {
-                    this.flush_all(cx);
-                    if !this.focus_conflict(cx) {
-                        window.remove_window();
+                    this.request_exit(
+                        crate::shell::views::state::ExitAction::CloseWindow,
+                        cx,
+                    );
+                    if this.exit_ready
+                        == Some(crate::shell::views::state::ExitAction::CloseWindow)
+                    {
+                        this.exit_ready = None;
+                        if !this.focus_conflict(cx) {
+                            window.remove_window();
+                        }
                     }
                 }),
             ))

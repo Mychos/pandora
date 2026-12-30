@@ -88,8 +88,8 @@ pub fn context_menu(
                     p.text,
                     cx.listener(move |this, _, _, cx| {
                         this.row_menu = None;
+                        this.reset_share();
                         this.share_target = Some(share_id.clone());
-                        this.share_error = None;
                         this.show_share = true;
                         cx.notify();
                     }),

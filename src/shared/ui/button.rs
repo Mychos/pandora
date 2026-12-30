@@ -114,6 +114,12 @@ fn spin() -> f32 {
     (elapsed / 1.2).fract()
 }
 
+pub fn spinner(size: f32, color: Rgba) -> gpui::Svg {
+    theme::icon_svg(Icon::Loader, size)
+        .text_color(color)
+        .with_transformation(gpui::Transformation::rotate(gpui::percentage(spin())))
+}
+
 pub fn busy_primary(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
     let fg = theme::rgb(0xffffff);
@@ -130,11 +136,42 @@ pub fn busy_primary(id: &'static str, label: impl Into<SharedString>) -> Statefu
         .rounded(px(6.0))
         .bg(theme::ACCENT)
         .text_size(px(15.0))
-        .child(
-            theme::icon_svg(Icon::Loader, 15.0)
-                .text_color(fg)
-                .with_transformation(gpui::Transformation::rotate(gpui::percentage(spin()))),
-        )
+        .child(spinner(15.0, fg))
         .child(span_label(label.clone(), fg, 1.0));
     actionable(el, label, false)
+}
+
+pub fn loading_pill(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    let p = theme::palette();
+    div()
+        .id(id)
+        .debug_selector(|| "app-loading".to_owned())
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(p.hair)
+        .bg(p.panel)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .child(spinner(14.0, p.ok))
+        .child(mono(label, 12.5, p.ok))
+}
+
+pub fn loading_row(label: impl Into<SharedString>) -> Div {
+    let label = label.into();
+    let p = theme::palette();
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .py(px(14.0))
+        .child(spinner(15.0, p.muted))
+        .child(text(label, 13.0, p.muted))
 }

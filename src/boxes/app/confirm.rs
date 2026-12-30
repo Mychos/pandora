@@ -59,16 +59,14 @@ impl App {
                 if let Some(s) = self.boxes.session.as_ref() {
                     let path = s.path.clone();
                     let creds = s.creds.clone();
-                    let tx = self.task_tx.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("pandora-reload".into())
-                        .spawn(move || {
-                            let result = store::load(&path, &creds);
-                            let _ = tx.send(crate::shell::views::state::BoxReply::Reloaded {
-                                path,
-                                result,
-                            });
-                        });
+                    self.set_status(
+                        pandora_core::shared::i18n::t("Reloading the box…"),
+                        StatusKind::Info,
+                    );
+                    self.spawn_task("pandora-reload", move || {
+                        let result = store::load(&path, &creds);
+                        crate::shell::views::state::BoxReply::Reloaded { path, result }
+                    });
                 }
             }
             Confirm::ExportCsv { .. } => self.export_csv(cx),

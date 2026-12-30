@@ -59,13 +59,23 @@ impl App {
                 cached == &path && *rev == revision && *cached_day == day
             });
         if !fresh {
-            let report = self
-                .boxes
-                .session
-                .as_ref()
-                .map(|s| report(&s.vault))
-                .unwrap_or_default();
-            self.health_cache = Some((path, revision, day, report));
+            if self.health_rx.is_none()
+                && let Some(vault) = self.boxes.session.as_ref().map(|s| s.vault.clone())
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let worker_path = path.clone();
+                if std::thread::Builder::new()
+                    .name("pandora-health".into())
+                    .spawn(move || {
+                        let report = report(&vault);
+                        let _ = tx.send((worker_path, revision, day, report));
+                    })
+                    .is_ok()
+                {
+                    self.health_rx = Some(rx);
+                }
+            }
+            return None;
         }
         let mut report = self.health_cache.as_ref()?.3.clone();
         if self.prefs.breach_check
@@ -85,5 +95,23 @@ impl App {
             }
         }
         Some(report)
+    }
+
+    pub fn poll_health(&mut self) -> bool {
+        let Some(rx) = self.health_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(cache) => {
+                self.health_rx = None;
+                self.health_cache = Some(cache);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.health_rx = None;
+                true
+            }
+        }
     }
 }

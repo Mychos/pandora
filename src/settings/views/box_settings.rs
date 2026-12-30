@@ -123,8 +123,7 @@ pub fn box_settings(app: &mut App, window: &mut Window, cx: &mut Context<App>) -
             ui::Kind::Secondary,
             true,
             cx.listener(|this, _, _, cx| {
-                this.share_target = None;
-                this.share_error = None;
+                this.reset_share();
                 this.pick_share_file(cx);
             }),
         )

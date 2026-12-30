@@ -5,34 +5,40 @@ use gpui::Context;
 use crate::boxes::domain::{Screen, Session, StatusKind};
 use crate::settings::domain as prefs;
 use crate::shell::views::state::{App, OpKind, OpOutcome};
+use pandora_core::shared::i18n::t;
 use pandora_core::vault::model::Vault;
-use pandora_core::vault::store::{self, Credentials};
+use pandora_core::vault::store::Credentials;
 impl App {
-    fn replace_credentials(
+    fn queue_credentials(
         &mut self,
-        path: &std::path::Path,
+        path: std::path::PathBuf,
         creds: Credentials,
+        message: String,
     ) -> Result<(), String> {
-        let s = self
-            .boxes
-            .session
-            .as_mut()
-            .filter(|s| s.path == path)
-            .ok_or("That box left the screen — password unchanged")?;
-        if s.conflict || s.save_pending {
-            return Err(
-                "That box left the screen or has a disk conflict — the key is unchanged".into(),
-            );
+        let (version, vault, disk) = {
+            let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) else {
+                return Err("That box left the screen — nothing changed".to_owned());
+            };
+            if s.conflict || s.save_pending {
+                return Err(
+                    "That box left the screen or has a disk conflict — nothing changed".into(),
+                );
+            }
+            s.discard_drafts();
+            (s.edit_version, s.snapshot(), s.disk.clone())
+        };
+        if !self.send_save(path.clone(), vault, creds.clone(), version, disk) {
+            if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+                s.save_failed = true;
+            }
+            return Err("Saving is unavailable".to_owned());
         }
-        s.discard_drafts();
-        s.disk
-            .save(&s.path, &mut s.vault, &creds)
-            .inspect_err(|error| s.conflict = error == crate::boxes::domain::disk::CONFLICT)?;
-        s.creds = creds;
-        s.dirty = false;
-        s.immediate = false;
-        s.last_edit = None;
-        store::forget_stash(path);
+        if let Some(s) = self.boxes.session.as_mut().filter(|s| s.path == path) {
+            s.save_pending = true;
+            s.save_version = version;
+            s.save_failed = false;
+        }
+        self.pending_creds = Some((path, creds, message));
         Ok(())
     }
 
@@ -72,40 +78,33 @@ impl App {
         self.op_rx = None;
         self.pending_clear_secrets = true;
         match result {
-            Ok(OpOutcome::Entered(path, creds, vault)) => {
-                if matches!(kind, Some(OpKind::Unlock)) {
-                    let key = self.unlock_key();
-                    if self.prefs.opened(&key) {
-                        prefs::save_async(&self.prefs);
-                    }
+            Ok(OpOutcome::Entered(path, creds, vault, key)) => {
+                if matches!(kind, Some(OpKind::Unlock)) && self.prefs.opened(&key) {
+                    prefs::save_async(&self.prefs);
                 }
-                self.recents = crate::auth::domain::remember(&path, None);
-                self.enter(creds, vault, path, cx);
+                let _ = self
+                    .recents_tx
+                    .send(crate::shell::views::state::RecentsJob::Remember(path.clone()));
+                self.enter_with_key(creds, vault, path, key, cx);
                 if matches!(kind, Some(OpKind::Create)) {
                     self.set_status("Box created", StatusKind::Saved);
                 }
             }
             Ok(OpOutcome::PasswordChanged(path, creds, _erase)) => {
-                match self.replace_credentials(&path, creds) {
-                    Ok(()) => self.set_status("Password updated", StatusKind::Saved),
+                match self.queue_credentials(path, creds, t("Password updated").to_owned()) {
+                    Ok(()) => self.op_kind = Some(OpKind::ChangePassword),
                     Err(error) => self.fail(error),
                 }
             }
             Ok(OpOutcome::KeyChanged(path, creds, enrolled)) => {
-                let updated = self.replace_credentials(&path, creds).is_ok();
-                if updated {
-                    self.set_status(
-                        if enrolled {
-                            "The key is now part of this box — without it the box cannot be opened"
-                        } else {
-                            "This box no longer asks for a key"
-                        },
-                        StatusKind::Saved,
-                    );
+                let message = if enrolled {
+                    "The key is now part of this box — without it the box cannot be opened"
                 } else {
-                    self.fail(
-                        "That box left the screen or has a disk conflict — the key is unchanged",
-                    );
+                    "This box no longer asks for a key"
+                };
+                match self.queue_credentials(path, creds, message.to_owned()) {
+                    Ok(()) => self.op_kind = Some(OpKind::EnrolKey),
+                    Err(error) => self.fail(error),
                 }
             }
             Err(error) => self.fail(error),
@@ -118,6 +117,18 @@ impl App {
         creds: Credentials,
         vault: Vault,
         path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let key = prefs::box_key_local(&path.display().to_string());
+        self.enter_with_key(creds, vault, path, key, cx);
+    }
+
+    pub(crate) fn enter_with_key(
+        &mut self,
+        creds: Credentials,
+        vault: Vault,
+        path: PathBuf,
+        key: String,
         cx: &mut Context<Self>,
     ) {
         if self.boxes.session.as_ref().is_some_and(|s| s.path == path)
@@ -135,11 +146,15 @@ impl App {
             let index = self.boxes.active.min(self.boxes.tabs.len());
             self.boxes.tabs.insert(index, current);
         }
-        self.auth.unlock_path = path.display().to_string();
+        let path_text = path.display().to_string();
+        self.auth.unlock_path = path_text.clone();
+        self.unlock_key = Some((path_text, key.clone()));
+        self.unlock_key_rx = None;
+        self.unlock_after_key = None;
         self.boxes.active = self.boxes.tabs.len();
-        let key = prefs::box_key(&self.auth.unlock_path);
         let remote = self.prefs.remotes.get(&key).cloned();
         let mut session = Session::fresh(path, creds, vault);
+        session.key = key;
         session.remote = remote;
         session.view = self.prefs.view;
         session.axis = self.prefs.axis;
@@ -149,6 +164,15 @@ impl App {
         }
         self.refresh_box_meta();
         self.screen = Screen::Main;
+        self.note_rx = None;
+        self.note_error = None;
+        self.pending_note_sync = false;
+        self.drive_search_rx = None;
+        self.kinds_rx = None;
+        self.audio_loading = None;
+        self.audio_rx = None;
+        self.preview_rx = None;
+        self.health_rx = None;
         self.find = Default::default();
         self.find_notes = Default::default();
         self.confirm = None;

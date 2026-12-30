@@ -42,22 +42,7 @@ impl App {
                 return;
             }
         };
-        if !login.window.trim().is_empty()
-            && let Some(title) = autotype::active_window_title()
-            && !autotype::window_matches(&login.window, &title)
-        {
-            self.fail(tf(
-                "typing into {title} — it does not match {wanted}",
-                &[("title", &title), ("wanted", &login.window)],
-            ));
-            return;
-        }
-        let Some(backend) = autotype::pick() else {
-            self.fail(t(
-                "no way to type on this session — install xdotool (X11) or wtype (Wayland)",
-            ));
-            return;
-        };
+        let wanted_window = login.window.clone();
         let name = login.name.clone();
         self.set_status(
             tf(
@@ -70,14 +55,28 @@ impl App {
         std::thread::Builder::new()
             .name("pandora-type".into())
             .spawn(move || {
-                std::thread::sleep(autotype::LEAD);
-                let mut result = Ok(());
-                for step in steps {
-                    if let Err(e) = backend.send(&step) {
-                        result = Err(e);
-                        break;
+                let result = (|| -> Result<(), String> {
+                    if !wanted_window.trim().is_empty()
+                        && let Some(title) = autotype::active_window_title()
+                        && !autotype::window_matches(&wanted_window, &title)
+                    {
+                        return Err(tf(
+                            "typing into {title} — it does not match {wanted}",
+                            &[("title", &title), ("wanted", &wanted_window)],
+                        ));
                     }
-                }
+                    let Some(backend) = autotype::pick() else {
+                        return Err(t(
+                            "no way to type on this session — install xdotool (X11) or wtype (Wayland)",
+                        )
+                        .to_owned());
+                    };
+                    std::thread::sleep(autotype::LEAD);
+                    for step in steps {
+                        backend.send(&step)?;
+                    }
+                    Ok(())
+                })();
                 let _ = tx.send(result);
             })
             .ok();

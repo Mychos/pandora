@@ -16,7 +16,27 @@ pub fn main(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
     let breach_check = app.prefs.breach_check;
     let handle = ui::scroll_handle("health-scroll", window, cx);
     let Some(report) = app.health_report() else {
-        return div().into_any_element();
+        let pad = theme::page(compact);
+        return div()
+            .size_full()
+            .bg(p.paper)
+            .flex()
+            .flex_col()
+            .pt(px(pad))
+            .pb(px(pad))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pl(px(pad))
+                    .pr(px(pad))
+                    .child(ui::strong(t("Review"), 18.0, p.text))
+                    .child(div().h(px(10.0))),
+            )
+            .child(ui::loading_row(t("Reviewing the box…")))
+            .into_any_element();
     };
     let breach_status = breach_check.then(|| breach(&app.breach));
 

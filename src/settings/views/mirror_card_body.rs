@@ -7,13 +7,15 @@ use crate::shared::theme::{self, Icon};
 use crate::shared::ui;
 use crate::shell::views::state::App;
 pub(crate) fn mirror_card_body(
-    _app: &mut App,
+    app: &mut App,
     remote: Option<prefs::Remote>,
     window: &Window,
     cx: &mut Context<App>,
 ) -> AnyElement {
     let p = theme::palette();
     let on = remote.is_some();
+    let syncing = app.github_busy;
+    let picking = app.pick_rx.is_some();
     let mut body = div()
         .w_full()
         .flex()
@@ -51,7 +53,7 @@ pub(crate) fn mirror_card_body(
                     t("Sync now"),
                     Some(Icon::RefreshCw),
                     ui::Kind::Secondary,
-                    true,
+                    !syncing && !picking,
                     cx.listener(|this, _, _, cx| this.sync_folder(cx)),
                 )
                 .w_full(),
@@ -67,7 +69,7 @@ pub(crate) fn mirror_card_body(
             t("Choose a folder…"),
             Some(Icon::Folder),
             ui::Kind::Secondary,
-            true,
+            !syncing && !picking,
             cx.listener(|this, _, _, cx| this.pick_folder_mirror(cx)),
         )
         .w_full(),

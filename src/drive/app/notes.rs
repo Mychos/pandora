@@ -38,7 +38,14 @@ impl App {
     }
 
     pub fn toggle_notes(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(notes) = self.boxes.session.as_mut().map(|s| {
+        let Some(notes) = self.boxes.session.as_mut().and_then(|s| {
+            let loaded = s.vault.drive.iter().find_map(|e| match e {
+                Entry::Note(note) if note.id == id => Some(note.loaded || note.record.is_none()),
+                _ => None,
+            });
+            if loaded != Some(true) {
+                return None;
+            }
             let on = s.shown(id, Field::Notes);
             s.show(id, Field::Notes, !on);
             let text = s
@@ -51,11 +58,11 @@ impl App {
                     Entry::File(_) => None,
                 })
                 .unwrap_or_default();
-            if on {
+            Some(if on {
                 crate::shared::ui::obscure(&text)
             } else {
                 text
-            }
+            })
         }) else {
             return;
         };

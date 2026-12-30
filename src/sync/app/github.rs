@@ -231,10 +231,8 @@ impl App {
 
     pub fn github_sign_out(&mut self, cx: &mut Context<Self>) {
         self.clear_github();
-        match pandora_core::shared::remember::forget() {
-            Ok(()) => self.set_status("Signed out of GitHub", StatusKind::Info),
-            Err(e) => self.fail(e),
-        }
+        self.forget_github();
+        self.set_status("Signed out of GitHub", StatusKind::Info);
         cx.notify();
     }
 
@@ -285,17 +283,18 @@ impl App {
         let file_owned = file.to_owned();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = (|| -> Result<(PathBuf, String), String> {
+            let result = (|| -> Result<(PathBuf, String, String), String> {
                 let blob = pandora_core::github_sync::get(&repo_owned, &file_owned, &token)?;
                 let dir = pandora_core::vault::store::source_dir(GITHUB, &repo_owned);
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let path = dir.join(&file_owned);
                 pandora_core::vault::store::write_private(&path, &blob.bytes)?;
-                Ok((path, blob.sha))
+                let key = crate::settings::domain::box_key(&path.display().to_string());
+                Ok((path, blob.sha, key))
             })();
-            let _ = tx.send(
-                result.map(|(path, sha)| GithubReply::Opened(path, repo_owned, file_owned, sha)),
-            );
+            let _ = tx.send(result.map(|(path, sha, key)| {
+                GithubReply::Opened(path, repo_owned, file_owned, sha, key)
+            }));
         });
         self.github_rx = Some(rx);
         self.github_busy = true;

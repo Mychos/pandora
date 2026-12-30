@@ -30,9 +30,15 @@ pub(super) fn editor(
     modal: bool,
 ) -> AnyElement {
     let p = theme::palette();
-    if let Some(s) = app.boxes.session.as_mut() {
-        crate::drive::app::ensure_drive(s);
+    let needs_notes = app
+        .boxes
+        .session
+        .as_mut()
+        .is_some_and(crate::drive::app::ensure_drive);
+    if needs_notes {
+        app.request_drive_notes(cx);
     }
+    app.request_file_kinds();
     let Some(s) = app.boxes.session.as_ref() else {
         return div().into_any_element();
     };
@@ -49,6 +55,22 @@ pub(super) fn editor(
     let kind = entry.kind();
     let name = entry.name().to_owned();
     let is_file = matches!(entry, Entry::File(_));
+    let note_waiting = matches!(entry, Entry::Note(note) if !note.loaded && note.record.is_some());
+    let note_error = app
+        .note_error
+        .as_ref()
+        .filter(|(failed, _)| failed == &id)
+        .map(|(_, error)| error.clone());
+    if note_waiting
+        && note_error.is_none()
+        && !app
+            .note_rx
+            .as_ref()
+            .is_some_and(|(_, pending, _)| pending == &id)
+    {
+        let id = id.clone();
+        cx.defer_in(window, move |this, _, cx| this.load_note_text(&id, cx));
+    }
     let file_bytes = match entry {
         Entry::File(f) => f.bytes(),
         _ => 0,
@@ -358,6 +380,7 @@ pub(super) fn editor(
                         width,
                         height,
                     } => {
+                        let page_loading = app.preview_rx.is_some();
                         let page_text = (page + 1).to_string();
                         if app.fields["pdf_page"].read(cx).value().as_ref() != page_text {
                             let page_text = page_text.clone();
@@ -501,7 +524,7 @@ pub(super) fn editor(
                                     p.muted,
                                     15.0,
                                     40.0,
-                                    page > 0,
+                                    page > 0 && !page_loading,
                                     t("previous page"),
                                     cx.listener(move |this, _, _, cx| {
                                         if page > 0 {
@@ -526,7 +549,7 @@ pub(super) fn editor(
                                     p.muted,
                                     15.0,
                                     40.0,
-                                    page + 1 < pages,
+                                    page + 1 < pages && !page_loading,
                                     t("next page"),
                                     cx.listener(move |this, _, _, cx| {
                                         if page + 1 < pages {
@@ -555,6 +578,9 @@ pub(super) fn editor(
                                 .child(page_group)
                         };
                         d.child(canvas)
+                            .when(page_loading, |d| {
+                                d.child(ui::loading_row(t("Loading the page…")))
+                            })
                             .child(toolbar)
                             .child(ui::hint(t("save a copy to open it outside the box")))
                             .child(ui::hint(t("drag to pan, or use the zoom controls")))
@@ -567,6 +593,7 @@ pub(super) fn editor(
                             audio_state
                                 .clone()
                                 .unwrap_or((false, None, Duration::ZERO, None));
+                        let audio_loading = app.audio_loading.as_deref() == Some(id.as_str());
                         let seek_state = app.sliders.get("audio_seek").cloned();
                         let vol_state = app.sliders.get("audio_vol").cloned();
                         let mut audio = div()
@@ -579,7 +606,9 @@ pub(super) fn editor(
                             .flex()
                             .flex_col()
                             .gap(px(10.0));
-                        if let Some(error) = failed {
+                        if audio_loading {
+                            audio = audio.child(ui::loading_row(t("Loading audio…")));
+                        } else if let Some(error) = failed {
                             audio = audio.child(ui::hint(error));
                         } else {
                             if let Some(seek) = seek_state.as_ref() {
@@ -704,9 +733,7 @@ pub(super) fn editor(
                 }
             })
             .when(preview_missing, |d| {
-                d.child(ui::hint(t(
-                    "file bytes are stored encrypted; reading the preview…",
-                )))
+                d.child(ui::loading_row(t("Reading the preview…")))
             })
             .when(!modal, |d| d.child(div().flex_1()))
             .child({
@@ -757,51 +784,75 @@ pub(super) fn editor(
         let del_id = id.clone();
         let notes_id = id.clone();
         let copy_id = id.clone();
+        let editor_body = if let Some(error) = note_error.clone() {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(p.hair)
+                .bg(p.elev)
+                .child(ui::text(error, 14.0, p.error))
+                .into_any_element()
+        } else if note_waiting {
+            div()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(p.hair)
+                .bg(p.elev)
+                .child(ui::loading_row(t("Reading the note…")))
+                .into_any_element()
+        } else {
+            ui::notes(
+                &body_state,
+                &format!("drive-notes-{id}"),
+                body_shown,
+                app.copied.as_ref().is_some_and(|(key, field, _)| {
+                    key == &id && *field == crate::entries::app::Secret::Notes
+                }),
+                cx.listener(move |this, _, window, cx| this.toggle_notes(&notes_id, window, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    let text = this
+                        .boxes
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.vault.drive.iter().find(|e| e.id() == copy_id))
+                        .and_then(|e| match e {
+                            Entry::Note(note) => Some(note.body.to_string()),
+                            Entry::File(_) => None,
+                        })
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        this.copy_text(&text, cx);
+                        this.copied = Some((
+                            copy_id.clone(),
+                            crate::entries::app::Secret::Notes,
+                            std::time::Instant::now(),
+                        ));
+                        this.set_status(
+                            pandora_core::shared::i18n::t("copied to clipboard"),
+                            StatusKind::Saved,
+                        );
+                        cx.notify();
+                    }
+                }),
+            )
+            .min_h(px(220.0))
+            .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .flex_1()
             .min_h(px(280.0))
-            .child(
-                ui::notes(
-                    &body_state,
-                    &format!("drive-notes-{id}"),
-                    body_shown,
-                    app.copied.as_ref().is_some_and(|(key, field, _)| {
-                        key == &id && *field == crate::entries::app::Secret::Notes
-                    }),
-                    cx.listener(move |this, _, window, cx| {
-                        this.toggle_notes(&notes_id, window, cx)
-                    }),
-                    cx.listener(move |this, _, _, cx| {
-                        let text = this
-                            .boxes
-                            .session
-                            .as_ref()
-                            .and_then(|s| s.vault.drive.iter().find(|e| e.id() == copy_id))
-                            .and_then(|e| match e {
-                                Entry::Note(note) => Some(note.body.to_string()),
-                                Entry::File(_) => None,
-                            })
-                            .unwrap_or_default();
-                        if !text.is_empty() {
-                            this.copy_text(&text, cx);
-                            this.copied = Some((
-                                copy_id.clone(),
-                                crate::entries::app::Secret::Notes,
-                                std::time::Instant::now(),
-                            ));
-                            this.set_status(
-                                pandora_core::shared::i18n::t("copied to clipboard"),
-                                StatusKind::Saved,
-                            );
-                            cx.notify();
-                        }
-                    }),
-                )
-                .min_h(px(220.0)),
-            )
+            .child(editor_body)
             .child({
                 let delete = ui::icon_button(
                     "drive-delete",

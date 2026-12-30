@@ -3,12 +3,11 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 use pandora_core::shared::i18n::{t, tf};
-use pandora_core::shared::remember;
 use pandora_core::vault::model::now_secs;
 
 use crate::boxes::domain::StatusKind;
 use crate::settings::domain as prefs;
-use crate::shell::views::state::App;
+use crate::shell::views::state::{App, KeyringJob, KeyringReply};
 
 const RENEW_RETRY: Duration = Duration::from_secs(60);
 const RECALL_RETRY: u64 = 60;
@@ -20,35 +19,96 @@ impl App {
             self.github_recall_at = None;
             return;
         }
-        match remember::load() {
-            Ok(Some(kept)) => {
-                self.apply_github_credential(kept);
-                self.github_recall_at = None;
-                self.github_recalls = 0;
+        if self.keyring_recall_pending {
+            return;
+        }
+        self.keyring_recall_pending = true;
+        if self.keyring_tx.send(KeyringJob::Recall).is_err() {
+            self.keyring_recall_pending = false;
+            self.github_recalls = self.github_recalls.saturating_add(1);
+            self.github_recall_at =
+                (self.github_recalls < RECALL_TRIES).then(|| now_secs() + RECALL_RETRY);
+        }
+    }
+
+    pub(super) fn remember_github(&mut self) {
+        if self.prefs.remember {
+            let token = zeroize::Zeroizing::new(self.github_credential());
+            let _ = self.keyring_tx.send(KeyringJob::Save(token));
+        }
+    }
+
+    pub(super) fn forget_github(&mut self) {
+        let _ = self.keyring_tx.send(KeyringJob::Forget);
+    }
+
+    fn apply_keyring(&mut self, reply: KeyringReply) -> bool {
+        match reply {
+            KeyringReply::Recalled(result) => {
+                self.keyring_recall_pending = false;
+                if !self.prefs.remember
+                    || self.github_token.is_some()
+                    || self.github_refresh.is_some()
+                {
+                    self.github_recall_at = None;
+                    self.github_recalls = 0;
+                    return true;
+                }
+                match result {
+                    Ok(Some(kept)) => {
+                        self.apply_github_credential(kept);
+                        self.github_recall_at = None;
+                        self.github_recalls = 0;
+                    }
+                    Ok(None) => {
+                        self.github_recall_at = None;
+                        self.github_recalls = 0;
+                    }
+                    Err(_) => {
+                        self.github_recalls = self.github_recalls.saturating_add(1);
+                        self.github_recall_at =
+                            (self.github_recalls < RECALL_TRIES).then(|| now_secs() + RECALL_RETRY);
+                    }
+                }
+                true
             }
-            Ok(None) => {
-                self.github_recall_at = None;
-                self.github_recalls = 0;
+            KeyringReply::Saved(result) => {
+                if let Err(error) = result {
+                    self.fail(error);
+                }
+                true
             }
-            Err(_) => {
-                self.github_recalls = self.github_recalls.saturating_add(1);
-                self.github_recall_at =
-                    (self.github_recalls < RECALL_TRIES).then(|| now_secs() + RECALL_RETRY);
+            KeyringReply::Forgotten(result) => {
+                if let Err(error) = result {
+                    self.fail(error);
+                }
+                true
             }
         }
     }
 
     pub fn poll_github_keyring(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            match self.keyring_rx.try_recv() {
+                Ok(reply) => changed |= self.apply_keyring(reply),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.keyring_recall_pending = false;
+                    break;
+                }
+            }
+        }
         if self.prefs.remember
             && self.github_token.is_none()
             && self.github_refresh.is_none()
+            && !self.keyring_recall_pending
             && self.github_recall_at.is_some_and(|at| at <= now_secs())
         {
             self.recall_github();
-            true
-        } else {
-            false
+            changed = true;
         }
+        changed
     }
 
     fn apply_github_credential(&mut self, kept: String) {
@@ -84,11 +144,7 @@ impl App {
         self.github_renew_at = None;
         self.github_recall_at = None;
         self.github_recalls = 0;
-        if self.prefs.remember
-            && let Err(e) = remember::save(&self.github_credential())
-        {
-            self.fail(e);
-        }
+        self.remember_github();
     }
 
     pub fn clear_github(&mut self) {
@@ -108,26 +164,21 @@ impl App {
         self.prefs.remember = !self.prefs.remember;
         prefs::save_async(&self.prefs);
         let signed = self.github_token.is_some() || self.github_refresh.is_some();
-        let result = if self.prefs.remember {
+        if self.prefs.remember {
             if signed {
-                remember::save(&self.github_credential())
-            } else {
-                Ok(())
+                self.remember_github();
             }
         } else {
-            remember::forget()
-        };
-        match result {
-            Ok(()) => self.set_status(
-                if self.prefs.remember {
-                    "This session will be here next time"
-                } else {
-                    "This session is no longer remembered"
-                },
-                StatusKind::Saved,
-            ),
-            Err(e) => self.fail(e),
+            self.forget_github();
         }
+        self.set_status(
+            if self.prefs.remember {
+                "This session will be here next time"
+            } else {
+                "This session is no longer remembered"
+            },
+            StatusKind::Saved,
+        );
         cx.notify();
     }
 
@@ -141,7 +192,7 @@ impl App {
                 }
                 Ok(Err(e)) if pandora_core::github_sync::expired(&e) => {
                     self.clear_github();
-                    let _ = remember::forget();
+                    self.forget_github();
                     self.fail(e);
                     changed = true;
                 }

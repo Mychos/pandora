@@ -49,6 +49,13 @@ fn recent_row_forget_button_removes_without_opening(cx: &mut TestAppContext) {
     });
     let (app, cx) = cx.add_window_view(App::boot);
     cx.run_until_parked();
+    for _ in 0..200 {
+        app.update(cx, |app, cx| app.tick(cx));
+        if app.read_with(cx, |app, _| !app.recents_loading) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     frame(cx);
 
     app.read_with(cx, |app, _| {

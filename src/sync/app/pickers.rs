@@ -4,7 +4,7 @@ use gpui::{Context, Window};
 use pandora_core::shared::i18n::t;
 
 use crate::auth::domain::Side;
-use crate::shell::views::state::{App, Pick};
+use crate::shell::views::state::{App, Pick, RecentsJob};
 impl App {
     pub fn open_recent(
         &mut self,
@@ -21,7 +21,8 @@ impl App {
     /// Forget a box from the Lists only: its file and its place in any open tab
     /// stay where they were.
     pub fn forget_recent(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        self.recents = crate::auth::domain::forget(path);
+        self.recents.retain(|recent| recent.path != path);
+        let _ = self.recents_tx.send(RecentsJob::Forget(path.to_path_buf()));
         self.set_status(
             t("removed from recents"),
             crate::boxes::domain::StatusKind::Info,

@@ -14,7 +14,7 @@ use crate::generator::domain::Form as GeneratorForm;
 use crate::settings::domain::Prefs;
 use crate::shared::theme::{self, Scheme};
 use crate::shell::domain::Curtain;
-use pandora_core::shared::i18n;
+use pandora_core::shared::i18n::{self, t};
 use pandora_core::shared::utils::import::Bundle;
 use pandora_core::vault::health::Report;
 use pandora_core::vault::model::Vault;
@@ -31,7 +31,7 @@ pub enum OpKind {
 
 #[allow(clippy::large_enum_variant)] // the vault rides out of the worker once
 pub enum OpOutcome {
-    Entered(PathBuf, Credentials, Vault),
+    Entered(PathBuf, Credentials, Vault, String),
     PasswordChanged(PathBuf, Credentials, bool),
     KeyChanged(PathBuf, Credentials, bool),
 }
@@ -51,6 +51,7 @@ pub struct SaveJob {
     pub version: u64,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum SaveCommand {
     Save(SaveJob),
     Delete { path: PathBuf },
@@ -65,6 +66,10 @@ pub struct SaveResult {
 }
 
 pub type QrReply = Result<(Option<String>, String), String>;
+pub type NoteLoadRx = mpsc::Receiver<(String, Result<zeroize::Zeroizing<String>, String>)>;
+pub type DriveNotesRx =
+    mpsc::Receiver<(PathBuf, Vec<(String, String, zeroize::Zeroizing<String>)>)>;
+pub type FileKindsRx = mpsc::Receiver<(PathBuf, Vec<(String, crate::drive::domain::FileKind)>)>;
 
 pub enum Pick {
     Files { folder: Option<String> },
@@ -83,6 +88,9 @@ pub struct App {
     pub update: crate::update::Update,
     pub update_restart: bool,
     pub recents: Vec<Recent>,
+    pub recents_tx: mpsc::Sender<RecentsJob>,
+    pub recents_rx: mpsc::Receiver<Vec<Recent>>,
+    pub recents_loading: bool,
     pub auth: AuthState,
     pub boxes: Boxes,
     pub side: crate::auth::domain::Side,
@@ -103,6 +111,10 @@ pub struct App {
     pub share_file: Option<PathBuf>,
     pub share_text: String,
     pub share_error: Option<String>,
+    pub share_busy: bool,
+    pub share_info: Option<Result<Option<pandora_core::vault::share::Info>, String>>,
+    pub share_job: u64,
+    pub recovery_busy: bool,
     pub show_import: bool,
     pub fields: HashMap<&'static str, Entity<InputState>>,
     pub areas: HashMap<&'static str, Entity<TextareaState>>,
@@ -116,11 +128,16 @@ pub struct App {
     pub save_tx: mpsc::Sender<SaveCommand>,
     pub save_rx: mpsc::Receiver<SaveResult>,
     pub pending_saves: usize,
+    pub pending_creds: Option<(PathBuf, Credentials, String)>,
+    pub pending_exit: Option<PendingExit>,
+    pub exit_ready: Option<ExitAction>,
     pub last_second: u64,
     pub audio_pos: Duration,
     pub audio_seek_pending: Option<(f32, Instant)>,
     pub unlock_waiting: bool,
     pub unlock_key: Option<(String, String)>,
+    pub unlock_key_rx: Option<(String, mpsc::Receiver<String>)>,
+    pub unlock_after_key: Option<String>,
     pub yubikey: Option<bool>,
     pub yubikey_rx: Option<mpsc::Receiver<bool>>,
     pub yubikey_probe_at: Option<Instant>,
@@ -141,8 +158,10 @@ pub struct App {
     pub qr_rx: Option<mpsc::Receiver<QrReply>>,
     pub autotype_rx: Option<mpsc::Receiver<Result<(), String>>>,
     pub box_meta: Option<BoxMeta>,
+    pub meta_rx: Option<mpsc::Receiver<(PathBuf, u64, bool)>>,
     pub breach: pandora_core::hibp::Check,
     pub health_cache: Option<(PathBuf, u64, u64, Report)>,
+    pub health_rx: Option<mpsc::Receiver<(PathBuf, u64, u64, Report)>>,
     pub codes_cache: Option<crate::codes::domain::CodesCache>,
     pub find_notes: pandora_core::vault::search::NoteCache,
     pub task_tx: mpsc::Sender<BoxReply>,
@@ -157,6 +176,9 @@ pub struct App {
     pub github_expires: Option<Instant>,
     pub github_renewed_once: bool,
     pub github_renewing: Option<mpsc::Receiver<Result<pandora_core::github_sync::Session, String>>>,
+    pub keyring_tx: mpsc::Sender<KeyringJob>,
+    pub keyring_rx: mpsc::Receiver<KeyringReply>,
+    pub keyring_recall_pending: bool,
     pub github_renew_at: Option<Instant>,
     pub github_recall_at: Option<u64>,
     pub github_recalls: u8,
@@ -170,12 +192,29 @@ pub struct App {
     pub agent: pandora_core::agent_core::Agent,
     pub previews: HashMap<String, crate::drive::domain::CachedPreview>,
     pub preview_rx: Option<mpsc::Receiver<(String, crate::drive::domain::CachedPreview)>>,
+    pub note_rx: Option<(PathBuf, String, NoteLoadRx)>,
+    pub note_error: Option<(String, String)>,
+    pub pending_note_sync: bool,
+    pub drive_search_rx: Option<DriveNotesRx>,
+    pub kinds_rx: Option<FileKindsRx>,
+    pub find_rx: Option<
+        mpsc::Receiver<(
+            crate::find::domain::FindKey,
+            pandora_core::vault::search::NoteCache,
+            Vec<crate::find::domain::Row>,
+        )>,
+    >,
+    pub disk_rx: Option<mpsc::Receiver<(PathBuf, bool)>>,
+    pub pending_tasks: usize,
     pub bridge: crate::bridge::domain::Bridge,
+    pub bridge_saves: Vec<BridgeSave>,
     pub row_menu: Option<RowMenu>,
     pub drop_after: bool,
     pub drop_into: bool,
     pub folder_next: Option<Instant>,
     pub audio: Option<crate::drive::app::player::Audio>,
+    pub audio_loading: Option<String>,
+    pub audio_rx: Option<mpsc::Receiver<(String, crate::drive::app::player::Audio)>>,
     pub audio_level: f32,
     pub audio_muted: bool,
     pub pdf_zoom: f32,
@@ -188,7 +227,7 @@ pub enum GithubReply {
     Token(pandora_core::github_sync::Session),
     Repos(Vec<pandora_core::github_sync::Repo>),
     Boxes(Vec<String>),
-    Opened(PathBuf, String, String, String),
+    Opened(PathBuf, String, String, String, String),
     Remote(RemoteReply),
 }
 
@@ -204,6 +243,59 @@ pub struct FetchedRemote {
     pub vault: Vault,
     pub stamp: u64,
     pub sha: String,
+}
+
+pub enum KeyringJob {
+    Recall,
+    Save(zeroize::Zeroizing<String>),
+    Forget,
+}
+
+pub enum RecentsJob {
+    Load,
+    Remember(PathBuf),
+    Forget(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitAction {
+    CloseWindow,
+    RestartUpdate,
+    InstallUpdate,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PendingExit {
+    pub action: ExitAction,
+    pub deadline: Instant,
+}
+
+pub enum KeyringReply {
+    Recalled(Result<Option<String>, String>),
+    Saved(Result<(), String>),
+    Forgotten(Result<(), String>),
+}
+
+pub struct BridgeSave {
+    pub path: PathBuf,
+    pub required: u64,
+    pub stream: pandora_core::bridge::socket::Stream,
+    pub id: Option<u64>,
+    pub response: pandora_core::bridge::protocol::Response,
+}
+
+pub struct MergeDone {
+    pub path: PathBuf,
+    pub edit_version: u64,
+    pub kind: RemoteKind,
+    pub stamp: u64,
+    pub sha: String,
+    pub vault: Option<Vault>,
+    pub remote: crate::settings::domain::Remote,
+    pub message: String,
+    pub sending: bool,
+    pub already: bool,
+    pub read_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -229,6 +321,7 @@ pub enum AfterSave {
     PushGithub(Option<String>),
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum BoxReply {
     Deleted {
         result: Result<(), String>,
@@ -250,8 +343,29 @@ pub enum BoxReply {
         result: Result<Bundle, String>,
     },
     Shared {
+        job: u64,
         path: PathBuf,
         result: Result<Bundle, String>,
+    },
+    FilesAdded {
+        path: PathBuf,
+        result: Result<(Vec<pandora_core::vault::model::File>, Option<String>), String>,
+    },
+    ShareInfo {
+        job: u64,
+        path: PathBuf,
+        result: Result<Option<pandora_core::vault::share::Info>, String>,
+    },
+    Sealed {
+        job: u64,
+        result: Result<PathBuf, String>,
+    },
+    Recovery {
+        path: PathBuf,
+        result: Result<(zeroize::Zeroizing<String>, Credentials), String>,
+    },
+    Merged {
+        result: Result<MergeDone, String>,
     },
 }
 
@@ -282,7 +396,26 @@ impl App {
             .and_then(|s| s.to_str())
             .unwrap_or("Box")
             .to_owned();
-        let recents = crate::auth::domain::load();
+        let (recents_tx, recents_jobs) = mpsc::channel::<RecentsJob>();
+        let (recents_replies, recents_rx) = mpsc::channel::<Vec<Recent>>();
+        std::thread::Builder::new()
+            .name("pandora-recents".into())
+            .spawn(move || {
+                while let Ok(job) = recents_jobs.recv() {
+                    let list = match job {
+                        RecentsJob::Load => crate::auth::domain::load(),
+                        RecentsJob::Remember(path) => {
+                            crate::auth::domain::remember(&path, None)
+                        }
+                        RecentsJob::Forget(path) => crate::auth::domain::forget(&path),
+                    };
+                    if recents_replies.send(list).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        let _ = recents_tx.send(RecentsJob::Load);
         let mut auth = AuthState {
             unlock_path: path_str.clone(),
             ..Default::default()
@@ -294,6 +427,27 @@ impl App {
         let (save_tx, job_rx) = mpsc::channel::<SaveCommand>();
         let (result_tx, save_rx) = mpsc::channel::<SaveResult>();
         let (task_tx, task_rx) = mpsc::channel::<BoxReply>();
+        let (keyring_tx, keyring_jobs) = mpsc::channel::<KeyringJob>();
+        let (keyring_replies, keyring_rx) = mpsc::channel::<KeyringReply>();
+        std::thread::Builder::new()
+            .name("pandora-keyring".into())
+            .spawn(move || {
+                while let Ok(job) = keyring_jobs.recv() {
+                    let reply = match job {
+                        KeyringJob::Recall => {
+                            KeyringReply::Recalled(pandora_core::shared::remember::load())
+                        }
+                        KeyringJob::Save(token) => KeyringReply::Saved(
+                            pandora_core::shared::remember::save(token.as_str()),
+                        ),
+                        KeyringJob::Forget => {
+                            KeyringReply::Forgotten(pandora_core::shared::remember::forget())
+                        }
+                    };
+                    let _ = keyring_replies.send(reply);
+                }
+            })
+            .ok();
         let task_reply = task_tx.clone();
         std::thread::Builder::new()
             .name("pandora-save".into())
@@ -333,7 +487,10 @@ impl App {
             prefs,
             update: crate::update::Update::default(),
             update_restart: false,
-            recents,
+            recents: Vec::new(),
+            recents_tx,
+            recents_rx,
+            recents_loading: true,
             auth,
             boxes: Boxes::default(),
             side: crate::auth::domain::Side::Recents,
@@ -354,6 +511,10 @@ impl App {
             share_file: None,
             share_text: String::new(),
             share_error: None,
+            share_busy: false,
+            share_info: None,
+            share_job: 0,
+            recovery_busy: false,
             show_import: false,
             fields: HashMap::new(),
             areas: HashMap::new(),
@@ -367,11 +528,16 @@ impl App {
             save_tx,
             save_rx,
             pending_saves: 0,
+            pending_creds: None,
+            pending_exit: None,
+            exit_ready: None,
             last_second: pandora_core::vault::model::now_secs(),
             audio_pos: Duration::ZERO,
             audio_seek_pending: None,
             unlock_waiting: false,
             unlock_key: None,
+            unlock_key_rx: None,
+            unlock_after_key: None,
             yubikey: None,
             yubikey_rx: None,
             yubikey_probe_at: None,
@@ -392,8 +558,10 @@ impl App {
             qr_rx: None,
             autotype_rx: None,
             box_meta: None,
+            meta_rx: None,
             breach: Default::default(),
             health_cache: None,
+            health_rx: None,
             codes_cache: None,
             find_notes: Default::default(),
             task_tx,
@@ -408,6 +576,9 @@ impl App {
             github_expires: None,
             github_renewed_once: false,
             github_renewing: None,
+            keyring_tx,
+            keyring_rx,
+            keyring_recall_pending: false,
             github_renew_at: None,
             github_recall_at: None,
             github_recalls: 0,
@@ -421,12 +592,23 @@ impl App {
             agent: Default::default(),
             previews: HashMap::new(),
             preview_rx: None,
+            note_rx: None,
+            note_error: None,
+            pending_note_sync: false,
+            drive_search_rx: None,
+            kinds_rx: None,
+            find_rx: None,
+            disk_rx: None,
+            pending_tasks: 0,
             bridge: crate::bridge::domain::Bridge::start(),
+            bridge_saves: Vec::new(),
             row_menu: None,
             drop_after: false,
             drop_into: false,
             folder_next: None,
             audio: None,
+            audio_loading: None,
+            audio_rx: None,
             audio_level: 1.0,
             audio_muted: false,
             pdf_zoom: 1.0,
@@ -446,6 +628,8 @@ impl App {
             app.update.check();
         }
         app.recall_github();
+        let initial_path = app.auth.unlock_path.clone();
+        app.prime_unlock_key(&initial_path);
         let activation = cx.observe_window_activation(window, |app, window, cx| {
             let regained = app.update.set_focus(window.is_window_active());
             if regained && app.prefs.update_check {
@@ -814,13 +998,114 @@ impl App {
     pub fn refresh_box_meta(&mut self) {
         let Some(path) = self.boxes.session.as_ref().map(|s| s.path.clone()) else {
             self.box_meta = None;
+            self.meta_rx = None;
             return;
         };
-        self.box_meta = Some(BoxMeta {
-            size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-            backup: pandora_core::vault::store::has_backup(&path),
-            path,
-        });
+        if self.box_meta.as_ref().is_some_and(|meta| meta.path != path) {
+            self.box_meta = None;
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker_path = path.clone();
+        if std::thread::Builder::new()
+            .name("pandora-meta".into())
+            .spawn(move || {
+                let size = std::fs::metadata(&worker_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let backup = pandora_core::vault::store::has_backup(&worker_path);
+                let _ = tx.send((worker_path, size, backup));
+            })
+            .is_ok()
+        {
+            self.meta_rx = Some(rx);
+        }
+    }
+
+    pub fn poll_recents(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            match self.recents_rx.try_recv() {
+                Ok(list) => {
+                    self.recents = list;
+                    self.recents_loading = false;
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.recents_loading = false;
+                    break;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn loading_label(&self) -> Option<String> {
+        if self.pending_exit.is_some() {
+            return Some(t("Saving…").to_owned());
+        }
+        if self.recents_loading {
+            return Some(t("Loading recents…").to_owned());
+        }
+        if self.screen == Screen::Unlock && self.unlock_key_rx.is_some() {
+            return Some(t("Checking the box…").to_owned());
+        }
+        if self.pick_rx.is_some() {
+            return Some(t("Opening file chooser…").to_owned());
+        }
+        if self.share_busy {
+            return Some(
+                if self.share_target.is_some() {
+                    t("Sealing the share…")
+                } else {
+                    t("Opening the share…")
+                }
+                .to_owned(),
+            );
+        }
+        if self.recovery_busy {
+            return Some(t("Making the recovery code…").to_owned());
+        }
+        if matches!(
+            self.op_kind,
+            Some(OpKind::ChangePassword | OpKind::EnrolKey)
+        ) {
+            return Some(t("Working…").to_owned());
+        }
+        if self.note_rx.is_some() {
+            return Some(t("Reading the note…").to_owned());
+        }
+        if self.drive_search_rx.is_some() {
+            return Some(t("Searching notes…").to_owned());
+        }
+        if self.find_rx.is_some() {
+            return Some(t("Searching…").to_owned());
+        }
+        if self.preview_rx.is_some() {
+            return Some(t("Loading the preview…").to_owned());
+        }
+        if !self.bridge_saves.is_empty() {
+            return Some(t("Saving from the browser…").to_owned());
+        }
+        if self.audio_loading.is_some() {
+            return Some(t("Loading audio…").to_owned());
+        }
+        if self.health_rx.is_some() {
+            return Some(t("Reviewing the box…").to_owned());
+        }
+        if self.qr_rx.is_some() {
+            return Some(t("Reading the QR code…").to_owned());
+        }
+        if self.ssh_rx.is_some() {
+            return Some(t("Importing the key…").to_owned());
+        }
+        if self.pending_tasks > 0 {
+            return Some(t("Working…").to_owned());
+        }
+        if self.github_busy {
+            return Some(t("Syncing…").to_owned());
+        }
+        None
     }
 
     pub fn set_status(&mut self, text: impl Into<String>, kind: StatusKind) {
@@ -880,7 +1165,9 @@ impl App {
             }
             "unlock_path" => {
                 if self.auth.unlock_path != value {
-                    self.auth.unlock_path = value;
+                    self.auth.unlock_path = value.clone();
+                    self.unlock_after_key = None;
+                    self.prime_unlock_key(&value);
                     cx.notify();
                 }
             }
@@ -1099,6 +1386,7 @@ impl App {
             return;
         };
         if let pandora_core::vault::model::Entry::Note(note) = it
+            && (note.loaded || note.record.is_none())
             && note.body.as_str() != value
         {
             note.body = zeroize::Zeroizing::new(value);

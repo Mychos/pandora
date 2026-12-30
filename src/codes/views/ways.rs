@@ -26,7 +26,7 @@ pub fn ways_modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> 
                 t("From the clipboard"),
                 Some(Icon::Copy),
                 ui::Kind::Secondary,
-                true,
+                app.qr_rx.is_none(),
                 cx.listener(|this, _, _, cx| this.grab_code(cx)),
             )
             .w_full(),
@@ -37,7 +37,7 @@ pub fn ways_modal(app: &mut App, window: &mut Window, cx: &mut Context<App>) -> 
                 t("From an image…"),
                 Some(Icon::QrCode),
                 ui::Kind::Secondary,
-                true,
+                app.pick_rx.is_none() && app.qr_rx.is_none(),
                 cx.listener(|this, _, _, cx| this.scan_code(cx)),
             )
             .w_full(),

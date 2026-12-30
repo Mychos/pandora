@@ -49,7 +49,8 @@ impl App {
                         &password,
                         keyfile.as_deref().map(|k| k.as_slice()),
                     )?;
-                    Ok(OpOutcome::Entered(path.clone(), creds, vault))
+                    let key = crate::settings::domain::box_key(&path.display().to_string());
+                    Ok(OpOutcome::Entered(path.clone(), creds, vault, key))
                 })();
                 use zeroize::Zeroize;
                 password.zeroize();

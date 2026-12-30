@@ -40,18 +40,6 @@ impl App {
         }
     }
 
-    pub(super) fn bridge_save(&mut self, path: &Path) -> Result<(), String> {
-        let session = if self.boxes.session.as_mut().is_some_and(|s| s.path == path) {
-            self.boxes.session.as_mut()
-        } else {
-            self.boxes.tabs.iter_mut().find(|s| s.path == path)
-        };
-        match session {
-            Some(s) => crate::boxes::app::save_session(s),
-            None => Ok(()),
-        }
-    }
-
     pub(super) fn bridge_candidates(&self, page: Option<&str>) -> Vec<Candidate> {
         let mut out = Vec::new();
         for session in self.boxes.session.iter().chain(self.boxes.tabs.iter()) {
@@ -70,7 +58,7 @@ impl App {
         out
     }
 
-    pub(super) fn bridge_answer(&mut self, request: Request) -> Response {
+    pub(super) fn bridge_answer(&mut self, request: Request) -> (Response, Option<PathBuf>) {
         match request {
             Request::ListBoxes => {
                 let boxes = self
@@ -89,39 +77,51 @@ impl App {
                     .filter(|path| open.iter().any(|(p, _)| p == *path))
                     .or_else(|| open.first().map(|(p, _)| p))
                     .map(|path| path.display().to_string());
-                return Response::Boxes { boxes, picked };
+                return (Response::Boxes { boxes, picked }, None);
             }
             Request::Select { path } => {
                 let path = PathBuf::from(path);
                 if !self.bridge_is_open(&path) {
-                    return Response::Error {
-                        message: "That box is not open".to_owned(),
-                    };
+                    return (
+                        Response::Error {
+                            message: "That box is not open".to_owned(),
+                        },
+                        None,
+                    );
                 }
                 self.bridge.picked = Some(path);
-                return Response::Ok;
+                return (Response::Ok, None);
             }
             Request::Unlock { .. } => {
-                return Response::Error {
-                    message: "Opening a box happens in the Pandora window".to_owned(),
-                };
+                return (
+                    Response::Error {
+                        message: "Opening a box happens in the Pandora window".to_owned(),
+                    },
+                    None,
+                );
             }
             Request::Entries => {
                 if self.bridge_boxes().is_empty() {
-                    return serve::locked();
+                    return (serve::locked(), None);
                 }
-                return Response::Entries {
-                    entries: self.bridge_candidates(None),
-                };
+                return (
+                    Response::Entries {
+                        entries: self.bridge_candidates(None),
+                    },
+                    None,
+                );
             }
             Request::Match { host, url } => {
                 if self.bridge_boxes().is_empty() {
-                    return serve::locked();
+                    return (serve::locked(), None);
                 }
                 let page = url.as_deref().or(host.as_deref()).unwrap_or_default();
-                return Response::Entries {
-                    entries: self.bridge_candidates(Some(page)),
-                };
+                return (
+                    Response::Entries {
+                        entries: self.bridge_candidates(Some(page)),
+                    },
+                    None,
+                );
             }
             _ => {}
         }
@@ -135,13 +135,16 @@ impl App {
         let target = named.or_else(|| self.bridge.picked.clone());
 
         match request {
-            Request::Refresh => match self.bridge_pick(target.as_deref()) {
-                Some(session) => Response::Unlocked {
-                    name: session.vault.name.clone(),
-                    count: session.vault.logins.len(),
+            Request::Refresh => (
+                match self.bridge_pick(target.as_deref()) {
+                    Some(session) => Response::Unlocked {
+                        name: session.vault.name.clone(),
+                        count: session.vault.logins.len(),
+                    },
+                    None => serve::locked(),
                 },
-                None => serve::locked(),
-            },
+                None,
+            ),
             Request::Create {
                 name,
                 username,
@@ -150,7 +153,7 @@ impl App {
             } => {
                 let (path, response) = {
                     let Some(session) = self.bridge_pick(target.as_deref()) else {
-                        return serve::locked();
+                        return (serve::locked(), None);
                     };
                     let entry =
                         serve::create_login(&mut session.vault, name, username, &password, url);
@@ -158,10 +161,7 @@ impl App {
                     session.mark_now();
                     (path, Response::Saved { entry })
                 };
-                if let Err(e) = self.bridge_save(&path) {
-                    return Response::Error { message: e };
-                }
-                response
+                (response, Some(path))
             }
             Request::Update {
                 id,
@@ -171,28 +171,28 @@ impl App {
             } => {
                 let (path, response) = {
                     let Some(session) = self.bridge_pick(target.as_deref()) else {
-                        return serve::locked();
+                        return (serve::locked(), None);
                     };
                     let Some(entry) =
                         serve::update_login(&mut session.vault, &id, username, password.as_deref())
                     else {
-                        return Response::Error {
-                            message: "No such entry".to_owned(),
-                        };
+                        return (
+                            Response::Error {
+                                message: "No such entry".to_owned(),
+                            },
+                            None,
+                        );
                     };
                     let path = session.path.clone();
                     session.mark_now();
                     (path, Response::Saved { entry })
                 };
-                if let Err(e) = self.bridge_save(&path) {
-                    return Response::Error { message: e };
-                }
-                response
+                (response, Some(path))
             }
             Request::PasskeyCreate { rp_id, user_name } => {
                 let (path, response) = {
                     let Some(session) = self.bridge_pick(target.as_deref()) else {
-                        return serve::locked();
+                        return (serve::locked(), None);
                     };
                     let response = pandora_core::host::passkeys::create_in(
                         &mut session.vault,
@@ -200,17 +200,17 @@ impl App {
                         &user_name,
                     );
                     let path = session.path.clone();
-                    if !matches!(response, Response::Error { .. }) {
+                    let changed = !matches!(response, Response::Error { .. });
+                    if changed {
                         session.mark_now();
                     }
                     (path, response)
                 };
-                if !matches!(response, Response::Error { .. })
-                    && let Err(e) = self.bridge_save(&path)
-                {
-                    return Response::Error { message: e };
+                if matches!(response, Response::Error { .. }) {
+                    (response, None)
+                } else {
+                    (response, Some(path))
                 }
-                response
             }
             Request::PasskeyGet {
                 rp_id,
@@ -220,20 +220,26 @@ impl App {
             } => {
                 let (path, response) = {
                     let Some(session) = self.bridge_pick(target.as_deref()) else {
-                        return serve::locked();
+                        return (serve::locked(), None);
                     };
                     let (Ok(id), Ok(data)) = (
                         pandora_core::vault::codec::decode(&credential_id),
                         pandora_core::vault::codec::decode(&client_data),
                     ) else {
-                        return Response::Error {
-                            message: "The page sent something unreadable".to_owned(),
-                        };
+                        return (
+                            Response::Error {
+                                message: "The page sent something unreadable".to_owned(),
+                            },
+                            None,
+                        );
                     };
                     if !String::from_utf8_lossy(&data).contains(&challenge) {
-                        return Response::Error {
-                            message: "The client data is not for this challenge".to_owned(),
-                        };
+                        return (
+                            Response::Error {
+                                message: "The client data is not for this challenge".to_owned(),
+                            },
+                            None,
+                        );
                     }
                     let response = pandora_core::host::passkeys::assert_in(
                         &mut session.vault,
@@ -242,21 +248,24 @@ impl App {
                         &data,
                     );
                     let path = session.path.clone();
-                    if !matches!(response, Response::Error { .. }) {
+                    let changed = !matches!(response, Response::Error { .. });
+                    if changed {
                         session.mark_now();
                     }
                     (path, response)
                 };
-                if !matches!(response, Response::Error { .. })
-                    && let Err(e) = self.bridge_save(&path)
-                {
-                    return Response::Error { message: e };
+                if matches!(response, Response::Error { .. }) {
+                    (response, None)
+                } else {
+                    (response, Some(path))
                 }
-                response
             }
-            Request::Lock => Response::Error {
-                message: "Lock the Pandora window instead".to_owned(),
-            },
+            Request::Lock => (
+                Response::Error {
+                    message: "Lock the Pandora window instead".to_owned(),
+                },
+                None,
+            ),
             Request::Generate { length } => {
                 let mut recipe = crate::generator::domain::Recipe::default();
                 if let Some(length) = length {
@@ -266,19 +275,25 @@ impl App {
                     );
                 }
                 let password = crate::generator::domain::generate(&recipe);
-                Response::Generated {
-                    password: password.to_string(),
-                }
+                (
+                    Response::Generated {
+                        password: password.to_string(),
+                    },
+                    None,
+                )
             }
             other => {
                 let peer = match self.bridge_pick(target.as_deref()) {
                     Some(session) => Peer::Open(&session.vault),
                     None => Peer::Locked { unlockable: false },
                 };
-                serve::read(&other, peer).unwrap_or_else(|| Response::Error {
-                    message: t("the extension asked for something Pandora does not serve")
-                        .to_owned(),
-                })
+                (
+                    serve::read(&other, peer).unwrap_or_else(|| Response::Error {
+                        message: t("the extension asked for something Pandora does not serve")
+                            .to_owned(),
+                    }),
+                    None,
+                )
             }
         }
     }

@@ -33,29 +33,33 @@ impl App {
         };
         self.show_import = false;
         let path = path.to_path_buf();
-        let tx = self.task_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("pandora-import".into())
-            .spawn(move || {
-                let result = (|| -> Result<Bundle, String> {
-                    let bytes = std::fs::read(&path)
-                        .map_err(|e| format!("Could not read the file: {e}"))?;
-                    if std::str::from_utf8(&bytes).is_ok_and(|s| {
-                        let head = s.lines().next().unwrap_or("").to_lowercase();
-                        head.contains("name")
-                            && (head.contains("password") || head.contains("username"))
-                    }) {
-                        let text = String::from_utf8_lossy(&bytes);
-                        parse_csv_bundle(&text)
-                    } else {
-                        import::read(&bytes)
-                    }
-                })();
-                let _ = tx.send(BoxReply::Imported {
-                    path: path_of_session,
-                    result,
-                });
-            });
+        self.set_status(
+            pandora_core::shared::i18n::t("Importing…"),
+            crate::boxes::domain::StatusKind::Info,
+        );
+        let started = self.spawn_task("pandora-import", move || {
+            let result = (|| -> Result<Bundle, String> {
+                let bytes =
+                    std::fs::read(&path).map_err(|e| format!("Could not read the file: {e}"))?;
+                if std::str::from_utf8(&bytes).is_ok_and(|s| {
+                    let head = s.lines().next().unwrap_or("").to_lowercase();
+                    head.contains("name")
+                        && (head.contains("password") || head.contains("username"))
+                }) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    parse_csv_bundle(&text)
+                } else {
+                    import::read(&bytes)
+                }
+            })();
+            BoxReply::Imported {
+                path: path_of_session,
+                result,
+            }
+        });
+        if !started {
+            self.fail("Could not start the import");
+        }
         cx.notify();
     }
 }
