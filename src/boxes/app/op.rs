@@ -84,7 +84,9 @@ impl App {
                 }
                 let _ = self
                     .recents_tx
-                    .send(crate::shell::views::state::RecentsJob::Remember(path.clone()));
+                    .send(crate::shell::views::state::RecentsJob::Remember(
+                        path.clone(),
+                    ));
                 self.enter_with_key(creds, vault, path, key, cx);
                 if matches!(kind, Some(OpKind::Create)) {
                     self.set_status("Box created", StatusKind::Saved);

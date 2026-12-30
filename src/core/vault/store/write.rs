@@ -727,9 +727,9 @@ fn write_box(
         ));
     }
     let old_header = layout.as_ref().map(Layout::view);
-    let same_key = old_header.as_ref().is_some_and(|header| {
-        header.version >= 7 && header.key_id == creds.key_id
-    });
+    let same_key = old_header
+        .as_ref()
+        .is_some_and(|header| header.version >= 7 && header.key_id == creds.key_id);
     let same_header = same_key
         && old_header.as_ref().is_some_and(|header| {
             header.box_id == creds.box_id

@@ -1948,7 +1948,12 @@ fn closing_saves_async_with_visible_feedback(cx: &mut TestAppContext) {
         cx.notify();
     });
     let saved = store::load(&path, &box_creds).unwrap();
-    assert!(saved.logins.iter().any(|login| login.id == "saved-on-close"));
+    assert!(
+        saved
+            .logins
+            .iter()
+            .any(|login| login.id == "saved-on-close")
+    );
     app.update(cx, |app, cx| app.lock(cx));
 }
 

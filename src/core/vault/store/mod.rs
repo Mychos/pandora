@@ -715,7 +715,11 @@ pub fn restore(path: &Path, creds: &Credentials) -> Result<Vault, String> {
                 prev.manifest_offset,
                 prev.manifest_len,
                 prev.manifest_nonce.clone(),
-                if recovery { prev.recovery.clone() } else { None },
+                if recovery {
+                    prev.recovery.clone()
+                } else {
+                    None
+                },
             );
             let block = commit_block(&commit)?;
             let mut file = fs::OpenOptions::new()

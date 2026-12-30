@@ -422,9 +422,7 @@ impl App {
                 while let Ok(job) = recents_jobs.recv() {
                     let list = match job {
                         RecentsJob::Load => crate::auth::domain::load(),
-                        RecentsJob::Remember(path) => {
-                            crate::auth::domain::remember(&path, None)
-                        }
+                        RecentsJob::Remember(path) => crate::auth::domain::remember(&path, None),
                         RecentsJob::Forget(path) => crate::auth::domain::forget(&path),
                     };
                     if recents_replies.send(list).is_err() {

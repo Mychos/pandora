@@ -280,11 +280,7 @@ impl App {
         }
         self.save_all_async(cx);
         let still_saving = self.pending_saves > 0
-            || self
-                .boxes
-                .session
-                .as_ref()
-                .is_some_and(|s| s.save_pending)
+            || self.boxes.session.as_ref().is_some_and(|s| s.save_pending)
             || self.boxes.tabs.iter().any(|s| s.save_pending);
         if still_saving {
             self.pending_exit = Some(PendingExit {
@@ -300,9 +296,7 @@ impl App {
     fn finish_exit(&mut self, action: ExitAction, cx: &mut Context<Self>) {
         match action {
             ExitAction::InstallUpdate => self.complete_install(cx),
-            ExitAction::CloseWindow | ExitAction::RestartUpdate => {
-                self.exit_ready = Some(action)
-            }
+            ExitAction::CloseWindow | ExitAction::RestartUpdate => self.exit_ready = Some(action),
         }
     }
 
